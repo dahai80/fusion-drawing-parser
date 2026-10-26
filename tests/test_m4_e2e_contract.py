@@ -124,23 +124,19 @@ def test_ocrhook_without_tenant_header_is_rejected(live_server):
 
 
 async def test_real_fusion_rag_ocrhook_flow(live_server, monkeypatch):
-    """Drive the REAL fusion-rag OcrHook client against the live server.
+    """Drive the REAL fusion-rag OcrHook client against the live server, unmodified.
 
-    OcrHook._headers currently omits X-Tenant-Id (fusion-rag#88, fix option A =
-    forward the caller's tenant). Inject the header here mirroring the fix; once
-    upstream lands it, remove the _headers patch and this test verifies the fix
-    as-is."""
+    fusion-rag#88 is fixed upstream (8edfbd0): OcrHook resolves the tenant from the
+    request context (or FUSION_RAG_OCR_TENANT_ID fallback for background jobs) and
+    forwards X-Tenant-Id. The fallback env is the single-tenant/background path this
+    test exercises — no client patching."""
     from fusion_rag.engine.ocr_hook import OcrHook
 
     monkeypatch.setenv("FUSION_RAG_OCR_URL", live_server["base"])
     monkeypatch.setenv("FUSION_RAG_OCR_API_KEY", "tok-alpha")
     monkeypatch.setenv("FUSION_RAG_OCR_TIMEOUT", "15")
+    monkeypatch.setenv("FUSION_RAG_OCR_TENANT_ID", TENANT_A)
     hook = OcrHook()
-
-    def _headers_with_tenant(self):
-        return {"Authorization": "Bearer tok-alpha", "X-Tenant-Id": TENANT_A}
-
-    monkeypatch.setattr(OcrHook, "_headers", _headers_with_tenant)
 
     chunks = await hook.parse_file(live_server["pdf"])
     assert chunks, "OcrHook returned no chunks"
