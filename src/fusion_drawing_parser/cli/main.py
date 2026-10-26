@@ -59,6 +59,51 @@ def cmd_result(args) -> int:
     return 0
 
 
+def cmd_list(args) -> int:
+    import httpx
+
+    params = {"limit": args.limit}
+    if getattr(args, "status", None):
+        params["status"] = args.status
+    resp = httpx.get(f"{args.url}/v1/tasks", params=params, headers=_headers(args), timeout=30.0)
+    if resp.status_code != 200:
+        logger.error("list failed: %s %s", resp.status_code, resp.text[:300])
+        print(resp.text, file=sys.stderr)
+        return 1
+    for t in resp.json().get("tasks", []):
+        print(f"{t['task_id']}  {t['status']:<12} {t.get('file_name') or '-'}")
+    return 0
+
+
+def cmd_retry(args) -> int:
+    import httpx
+
+    resp = httpx.post(f"{args.url}/v1/tasks/{args.task_id}/retry", headers=_headers(args), timeout=30.0)
+    if resp.status_code != 200:
+        logger.error("retry failed: %s %s", resp.status_code, resp.text[:300])
+        print(resp.text, file=sys.stderr)
+        return 1
+    print(json.dumps(resp.json()))
+    return 0
+
+
+def cmd_review(args) -> int:
+    import httpx
+
+    resp = httpx.get(f"{args.url}/v1/tasks/{args.task_id}/review.csv", headers=_headers(args), timeout=30.0)
+    if resp.status_code != 200:
+        logger.error("review export failed: %s %s", resp.status_code, resp.text[:300])
+        print(resp.text, file=sys.stderr)
+        return 1
+    if getattr(args, "out", None):
+        with open(args.out, "w", encoding="utf-8") as f:
+            f.write(resp.text)
+        print(f"written {args.out}")
+    else:
+        print(resp.text, end="")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="fusion-drawing-parser",
@@ -84,6 +129,23 @@ def main(argv: list[str] | None = None) -> int:
     _add_server_args(p_result)
     p_result.add_argument("task_id")
     p_result.set_defaults(func=cmd_result)
+
+    p_list = sub.add_parser("list", help="list tasks (newest first)")
+    _add_server_args(p_list)
+    p_list.add_argument("--status", default=None, help="filter by status")
+    p_list.add_argument("--limit", type=int, default=50)
+    p_list.set_defaults(func=cmd_list)
+
+    p_retry = sub.add_parser("retry", help="re-queue a failed task")
+    _add_server_args(p_retry)
+    p_retry.add_argument("task_id")
+    p_retry.set_defaults(func=cmd_retry)
+
+    p_review = sub.add_parser("review", help="export low-confidence chunk CSV (PRD M5-2)")
+    _add_server_args(p_review)
+    p_review.add_argument("task_id")
+    p_review.add_argument("--out", default=None, help="write to file instead of stdout")
+    p_review.set_defaults(func=cmd_review)
 
     args = parser.parse_args(argv)
     if args.command in (None, "serve"):
