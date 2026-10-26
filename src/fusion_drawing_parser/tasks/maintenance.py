@@ -19,6 +19,10 @@ def purge_task_files(data_dir: Path, task_id: str) -> None:
     if work.exists():
         shutil.rmtree(work, ignore_errors=True)
         removed.append(str(work))
+    slices = data_dir / "slices" / task_id
+    if slices.exists():
+        shutil.rmtree(slices, ignore_errors=True)
+        removed.append(str(slices))
     upload = data_dir / "uploads" / task_id
     if upload.exists():
         shutil.rmtree(upload, ignore_errors=True)

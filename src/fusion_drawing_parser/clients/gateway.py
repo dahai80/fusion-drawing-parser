@@ -10,6 +10,17 @@ from fusion_core.parse import parse_llm_json
 
 logger = logging.getLogger(__name__)
 
+# PRD §M3-4: transient gateway failures (timeout / network / 429/500/503) retry
+# this many times with backoff before the task suspends; 502 cold-start keeps
+# its own deadline-based loop.
+MAX_TRANSIENT_RETRIES = 3
+
+# PRD §M3-2: prompt template set version — bump when any packaged prompt
+# changes semantics; recorded in result params for output provenance.
+PROMPT_VERSION = 1
+
+_PACKAGED_PROMPTS = Path(__file__).resolve().parent.parent / "prompts"
+
 _BUILTIN_PROMPT = """You are an engineering-drawing OCR engine.
 Read the drawing slice image and extract ALL text content.
 Recognize: dimension numbers, annotations, legend text, technical notes, title-bar fields, handwritten marks.
@@ -37,15 +48,25 @@ class GatewayOcrClient:
         self.cloud_fallback = cfg.ocr.cloud_fallback
         self.cloud_model = cfg.ocr.cloud_model
         self.conf_threshold = cfg.ocr.conf_threshold
-        self.prompt_template = self._load_prompt(cfg.prompts_dir)
+        self.prompt_template = self._load_prompt(cfg.prompts_dir, "drawing_ocr.txt", _BUILTIN_PROMPT)
+        self.table_prompt = self._load_prompt(cfg.prompts_dir, "drawing_table.txt", self._TABLE_PROMPT)
+        self.title_bar_prompt = self._load_prompt(cfg.prompts_dir, "drawing_title_bar.txt", self._TITLE_BAR_PROMPT)
+        logger.info(
+            "prompt templates loaded version=%d override_dir=%s", PROMPT_VERSION, cfg.prompts_dir or "<packaged>"
+        )
         self._client = None  # lazy: get_async_client needs a running event loop
 
     @staticmethod
-    def _load_prompt(prompts_dir: str) -> str:
-        p = Path(prompts_dir) / "drawing_ocr.txt"
-        if p.exists():
-            return p.read_text()
-        return _BUILTIN_PROMPT
+    def _load_prompt(prompts_dir: str, name: str, fallback: str) -> str:
+        # domain override dir wins (PRD §M3-2), then the packaged template
+        if prompts_dir:
+            p = Path(prompts_dir) / name
+            if p.exists():
+                return p.read_text()
+        packaged = _PACKAGED_PROMPTS / name
+        if packaged.exists():
+            return packaged.read_text()
+        return fallback
 
     def _prompt(self, page: int, bbox: list[int]) -> str:
         # str.replace, not .format: the template contains literal JSON braces
@@ -86,7 +107,7 @@ Never invent values; illegible field -> null with lowered confidence."""
 
     async def recognize_table(self, slice_meta: dict[str, Any], params: dict[str, Any]) -> tuple[dict | None, float]:
         image_b64 = base64.b64encode(Path(slice_meta["slice_path"]).read_bytes()).decode()
-        payload = self._vision_payload(self._TABLE_PROMPT, image_b64)
+        payload = self._vision_payload(self.table_prompt, image_b64)
         body = await self._chat(payload)
         try:
             data = parse_llm_json(body["choices"][0]["message"]["content"])
@@ -100,7 +121,7 @@ Never invent values; illegible field -> null with lowered confidence."""
         self, slice_meta: dict[str, Any], params: dict[str, Any]
     ) -> tuple[dict | None, float]:
         image_b64 = base64.b64encode(Path(slice_meta["slice_path"]).read_bytes()).decode()
-        payload = self._vision_payload(self._TITLE_BAR_PROMPT, image_b64)
+        payload = self._vision_payload(self.title_bar_prompt, image_b64)
         body = await self._chat(payload)
         try:
             data = parse_llm_json(body["choices"][0]["message"]["content"])
@@ -133,6 +154,7 @@ Never invent values; illegible field -> null with lowered confidence."""
 
         started = time.monotonic()
         attempt = 0
+        transient = 0
         if self._client is None:
             self._client = get_async_client(self.base_url, timeout=120.0)
         while True:
@@ -140,10 +162,15 @@ Never invent values; illegible field -> null with lowered confidence."""
             try:
                 resp = await self._client.post("/v1/chat/completions", json=payload, headers=headers)
             except httpx.HTTPError as exc:
-                if time.monotonic() - started > self.deadline_s:
-                    raise GatewayOcrError(f"gateway unreachable beyond deadline: {exc}") from exc
-                logger.warning("gateway call failed (attempt %d), retrying: %s", attempt, exc)
-                await _backoff(attempt)
+                # PRD §M3-4: timeouts/network errors back off and retry 3 times;
+                # still inside the cold-start deadline the loop keeps going.
+                transient += 1
+                if transient > MAX_TRANSIENT_RETRIES or time.monotonic() - started > self.deadline_s:
+                    raise GatewayOcrError(f"gateway unreachable after {transient - 1} retries: {exc}") from exc
+                logger.warning(
+                    "gateway call failed (attempt %d/%d), retrying: %s", transient, MAX_TRANSIENT_RETRIES, exc
+                )
+                await _backoff(transient)
                 continue
             if resp.status_code == 502:
                 # fusion-mlx cold-start window: model weights loading, retry until deadline
@@ -151,6 +178,16 @@ Never invent values; illegible field -> null with lowered confidence."""
                     raise GatewayOcrError(f"gateway 502 beyond cold-start deadline {self.deadline_s}s")
                 logger.info("gateway 502 (cold start?), retrying attempt=%d", attempt)
                 await _backoff(attempt)
+                continue
+            if resp.status_code in (429, 500, 503):
+                # transient server-side pressure: same 3-retry budget as network errors
+                transient += 1
+                if transient > MAX_TRANSIENT_RETRIES:
+                    raise GatewayOcrError(f"gateway returned {resp.status_code} after retries: {resp.text[:200]}")
+                logger.warning(
+                    "gateway %d (attempt %d/%d), retrying", resp.status_code, transient, MAX_TRANSIENT_RETRIES
+                )
+                await _backoff(transient)
                 continue
             if resp.status_code != 200:
                 raise GatewayOcrError(f"gateway returned {resp.status_code}: {resp.text[:200]}")

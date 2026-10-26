@@ -42,7 +42,7 @@ src/fusion_drawing_parser/
 ```
 
 - Request lifecycle: `POST /v1/parse` → task row (queued) → `WorkerPool.submit` → stages `queued→rendering→slicing→ocr→assembling→done|failed` (see `tasks/states.py` TRANSITIONS — all moves validated).
-- **Restart recovery**: `WorkerPool.recover()` re-spawns all ACTIVE tasks; render/slice artifacts are cached by deterministic path (`{data_dir}/work/{task_id}/`), so re-entered tasks skip completed work. `checkpoints` table exists for page-level resume (M1+).
+- **Restart recovery**: `WorkerPool.recover()` re-spawns all ACTIVE tasks; render/slice artifacts are cached by deterministic path (`{data_dir}/work/{task_id}/` pages, `{data_dir}/slices/{task_id}/` slices), so re-entered tasks skip completed work. `checkpoints` table exists for page-level resume (M1+).
 - **OCR injection**: `worker/ocr.py` `OcrClient.recognize()` is the M2 seam — M1 stub returns empty text; `build_app(cfg, ocr=...)` accepts a replacement. Real client must call fusion-gateway `:11432`, never fusion-mlx `:11434` (config validator enforces this).
 - **Results**: schema v1 JSON at `{data_dir}/results/{task_id}.json`, exposed via `GET /v1/tasks/{id}/result`. `text_chunks[]` carry `page/bbox/slice_id/ocr_confidence/low_confidence` — the fields fusion-rag needs (upstream issues #84–86).
 - **Auth**: fusion-core tenant middleware verifies JWTs via fusion-identity `:11470`; `/health /ready /metrics` exempt.

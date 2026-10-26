@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1")
 
 SUPPORTED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".tiff", ".tif"}
+MAX_FILE_BYTES = 500 * 1024 * 1024  # PRD §M1-1: single file <= 500MB
 
 
 class ParseRequest(BaseModel):
@@ -57,6 +58,16 @@ def _validate_file_path(cfg, raw: str) -> Path:
         raise errors.ApiError(errors.INVALID_PARAM, f"invalid file path: {exc}") from exc
     for root in cfg.allowed_input_dirs:
         if resolved == root.resolve() or root.resolve() in resolved.parents:
+            try:
+                size = resolved.stat().st_size
+            except OSError as exc:
+                raise errors.ApiError(errors.INVALID_PARAM, f"cannot stat file: {exc}") from exc
+            if size > MAX_FILE_BYTES:
+                raise errors.ApiError(
+                    errors.INVALID_PARAM,
+                    f"file too large: {size} bytes (max {MAX_FILE_BYTES})",
+                    detail={"max_bytes": MAX_FILE_BYTES},
+                )
             if resolved.suffix.lower() in SUPPORTED_EXTENSIONS:
                 return resolved
             raise errors.ApiError(
@@ -159,8 +170,14 @@ async def _parse_multipart(request: Request, tenant: TenantContext, store: TaskS
     written = 0
     with open(dest, "wb") as out:
         while chunk := await upload.read(1 << 20):
-            out.write(chunk)
             written += len(chunk)
+            if written > MAX_FILE_BYTES:
+                raise errors.ApiError(
+                    errors.INVALID_PARAM,
+                    f"file too large (max {MAX_FILE_BYTES} bytes)",
+                    detail={"max_bytes": MAX_FILE_BYTES},
+                )
+            out.write(chunk)
     logger.info("upload staged: %s (%d bytes) task=%s", dest, written, task_id)
     return _enqueue(
         store, request, tenant, str(dest), name, Path(name).suffix.lower().lstrip("."), params, callback_url, task_id
@@ -245,7 +262,7 @@ async def get_slice(
         raise errors.ApiError(errors.INVALID_STATE, f"slices unavailable in status {task.status}")
     cfg = deps.get_config(request)
     page, idx = slice_id.removeprefix("slc_").split("_", 1)
-    slice_path = cfg.data_dir / "work" / task_id / "slices" / f"p{page}_s{idx}.png"
+    slice_path = cfg.data_dir / "slices" / task_id / f"p{page}_s{idx}.png"
     if not slice_path.exists():
         raise errors.ApiError(errors.TASK_NOT_FOUND, "slice not found")
     return FileResponse(slice_path, media_type="image/png", headers={"Cache-Control": "immutable"})
@@ -305,8 +322,12 @@ async def delete_task(
 ) -> TaskStatusResponse:
     task = await deps.get_task_or_404(request, tenant, task_id)
     store = deps.get_store(request)
+    cfg = deps.get_config(request)
     if task.status in states.TERMINAL_STATES:
         store.delete_task_artifacts(task_id)
+        from fusion_drawing_parser.tasks.maintenance import purge_task_files
+
+        purge_task_files(cfg.data_dir, task_id)
         return _to_status(task)
     updated = store.transition(task_id, states.CANCELLED)
     return _to_status(updated)

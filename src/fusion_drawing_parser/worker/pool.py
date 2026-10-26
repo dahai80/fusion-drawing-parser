@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from fusion_drawing_parser import pipeline
-from fusion_drawing_parser.clients.gateway import GatewayOcrError
+from fusion_drawing_parser.clients.gateway import PROMPT_VERSION, GatewayOcrError
 from fusion_drawing_parser.tasks import states
 from fusion_drawing_parser.tasks.store import TaskStore
 from fusion_drawing_parser.worker import metrics
@@ -19,6 +19,17 @@ def _to(store: TaskStore, task_id: str, target: str) -> None:
     if task is None or task.status == target:
         return  # resume path: already at this stage
     store.transition(task_id, target)
+
+
+def _cancelled(store: TaskStore, task_id: str) -> bool:
+    # PRD §7 DELETE: a running task cancelled via the API must stop doing work
+    # at the next stage/slice checkpoint instead of grinding on to completion
+    task = store.get_task(task_id)
+    return task is not None and task.status == states.CANCELLED
+
+
+class _TaskCancelled(Exception):
+    pass
 
 
 async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback_sender=None) -> None:
@@ -40,6 +51,7 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback
         "overlap_pct": cfg.slice.overlap_pct,
         "model": cfg.ocr.model,
         "conf_threshold": cfg.ocr.conf_threshold,
+        "prompt_version": PROMPT_VERSION,
     }
     try:
         started = time.monotonic()
@@ -49,6 +61,8 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback
             pages = await asyncio.to_thread(
                 pipeline.render_pages, source, work_dir / "pages", cfg.render.dpi, cfg.render.max_pixels
             )
+        if _cancelled(store, task_id):
+            raise _TaskCancelled()
 
         _to(store, task_id, states.SLICING)
         slices: list[dict[str, Any]] = []
@@ -65,7 +79,7 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback
                     page_slices = await asyncio.to_thread(
                         pipeline.slice_page,
                         page,
-                        work_dir / "slices",
+                        cfg.data_dir / "slices" / task_id,
                         cfg.slice.px,
                         cfg.slice.overlap_pct,
                         cfg.render.dpi,
@@ -82,6 +96,8 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback
         tables: list[dict[str, Any]] = []
         title_bar: dict[str, Any] | None = None
         for i, sl in enumerate(slices):
+            if _cancelled(store, task_id):
+                raise _TaskCancelled()
             if sl.get("kind") == "table":
                 try:
                     table_json, conf = await ocr.recognize_table(sl, params)
@@ -139,6 +155,8 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback
         pipeline.cross_validate(text_chunks)
         pipeline.refresh_low_confidence(text_chunks, cfg.ocr.conf_threshold)
         qa_report = await pipeline.self_check(slices, text_chunks, ocr, params, cfg.qa, cfg.ocr.conf_threshold)
+        if _cancelled(store, task_id):
+            raise _TaskCancelled()
         _to(store, task_id, states.ASSEMBLING)
 
         if title_bar is None:
@@ -168,6 +186,11 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback
         store.transition(task_id, states.DONE)
         metrics.record_terminal_status(states.DONE)
         logger.info("task done id=%s pages=%s slices=%s chunks=%s", task_id, len(pages), len(slices), len(text_chunks))
+    except _TaskCancelled:
+        # DELETE moved the task to CANCELLED; drop it without touching state.
+        # No callback: the API caller already knows (they issued the DELETE).
+        logger.info("task %s cancelled mid-pipeline, work abandoned", task_id)
+        return
     except GatewayOcrError as exc:
         # PRD §12-6: gateway/MLX unavailable (incl. cold-start 502) suspends the task
         # instead of failing it — it re-enters QUEUED after a backoff and resumes

@@ -13,6 +13,7 @@ from fusion_drawing_parser import __version__
 from fusion_drawing_parser.api import errors
 from fusion_drawing_parser.api.routes_tasks import router as tasks_router
 from fusion_drawing_parser.clients.callback import CallbackSender
+from fusion_drawing_parser.clients.gateway import GatewayOcrClient
 from fusion_drawing_parser.clients.identity import IdentityClient
 from fusion_drawing_parser.config import AppConfig, load_config
 from fusion_drawing_parser.logging_setup import setup_logging
@@ -29,6 +30,27 @@ TTL_SWEEP_INTERVAL_S = 3600.0
 
 async def readiness_probe() -> bool:
     return True
+
+
+async def _probe_gateway(cfg: AppConfig) -> dict:
+    # cheap dependency peek for /health: 1s budget, never fails the probe —
+    # an unreachable gateway is reported, not raised (liveness must stay 200)
+    import httpx
+
+    try:
+        async with httpx.AsyncClient(timeout=1.0) as client:
+            headers = {"Authorization": f"Bearer {cfg.api_key}"} if cfg.api_key else {}
+            resp = await client.get(f"{cfg.gateway.base_url.rstrip('/')}/v1/models", headers=headers)
+        models = [m.get("id") for m in resp.json().get("data", [])] if resp.status_code == 200 else []
+        return {
+            "reachable": resp.status_code == 200,
+            "status_code": resp.status_code,
+            "model": cfg.ocr.model,
+            "model_available": cfg.ocr.model in models,
+        }
+    except Exception as exc:
+        logger.warning("health gateway probe failed: %s", exc)
+        return {"reachable": False, "error": str(exc), "model": cfg.ocr.model, "model_available": False}
 
 
 async def _ttl_sweeper(store: TaskStore, cfg: AppConfig) -> None:
@@ -72,6 +94,25 @@ def build_app(cfg: AppConfig | None = None, ocr: OcrClient | None = None, run_wo
         version=__version__,
         readiness_probe=readiness_probe,
     )
+    # PRD §7: /health must expose version, worker status, gateway connectivity
+    # and model availability — richer than fusion-core's liveness-only probe.
+    # Replace the core route (first match wins, so drop it before re-adding).
+    app.router.routes = [r for r in app.router.routes if getattr(r, "path", "") != "/health"]
+
+    @app.get("/health")
+    async def health() -> dict:
+        worker = app.state.worker
+        gateway = await _probe_gateway(cfg)
+        ocr_client = None if worker is None else "gateway" if isinstance(worker.ocr, GatewayOcrClient) else "stub"
+        return {
+            "service": "fusion-drawing-parser",
+            "status": "ok",
+            "version": __version__,
+            "worker": worker.stats() if worker is not None else None,
+            "ocr_client": ocr_client,
+            "gateway": gateway,
+        }
+
     app.router.lifespan_context = lifespan
     app.state.config = cfg
     app.state.identity_client = identity

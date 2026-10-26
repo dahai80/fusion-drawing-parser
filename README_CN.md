@@ -10,7 +10,7 @@ M0（服务骨架）已完成：
 - SQLite 任务库（WAL）+ 严格状态机：`queued → rendering → slicing → ocr → assembling → done`，含 `failed` / `suspended` / `cancelled` 恢复路径
 - 对接 fusion-identity 的 JWT + 租户校验（fail-closed；`X-Tenant-Id` 头须与 token claims 一致）
 - 接口：`POST /v1/parse`（JSON 路径或 multipart 上传）、`GET /v1/tasks/{id}`、`GET /v1/tasks`、`GET /v1/tasks/{id}/result`、`GET /v1/tasks/{id}/slices/{slice_id}`、`GET /v1/tasks/{id}/review.csv`、`POST /v1/tasks/{id}/retry`、`DELETE /v1/tasks/{id}`，以及 `/health`、`/ready`、`/metrics`
-- 每个解析请求做输入目录白名单 + 文件类型白名单校验
+- 每个解析请求做输入目录白名单 + 文件类型白名单 + 500MB 大小上限（PRD M1）校验；运行中任务接受 `DELETE`，在下一个阶段/切片检查点停止工作
 - 按任务粒度 checkpoint，支持重启后续跑（阶段级：已渲染页与切片落盘缓存）
 - 端口已登记 `architecture/port-registry.yaml`（11491）
 
@@ -24,7 +24,7 @@ M1（任务管线）已完成：
 - TTL 清理器：终态任务超过 `task.ttl_days` 后清理文件 + 数据库记录
 - CLI：`fusion-drawing-parser submit|status|result`
 
-M2（OCR）已完成：`GatewayOcrClient` 走 fusion-gateway `:11432` vision chat（禁止直连 `:11434`），502 冷启动重试窗口，`parse_llm_json` 带纯文本兜底。
+M2（OCR）已完成：`GatewayOcrClient` 走 fusion-gateway `:11432` vision chat（禁止直连 `:11434`），502 冷启动重试窗口，`parse_llm_json` 带纯文本兜底。瞬时故障（网络 / 429 / 500 / 503）最多退避重试 3 次后任务挂起。提示词模板版本化（`PROMPT_VERSION`），打包在 `src/fusion_drawing_parser/prompts/`；配置 `prompts_dir` 可覆盖打包模板。`prompt_version` 写入结果 `params` 做溯源。切片图片落 `{data_dir}/slices/{task_id}/`；`/health` 上报服务版本、worker 统计、OCR 客户端模式、gateway 可达性与模型可用性。测试样例图（标准图框 + 手绘退化图）在 `tests/fixtures/`，用 `python tests/fixtures/gen_fixtures.py` 可重新生成。
 
 M3（结构）已完成：OpenCV 图框/标题栏检测、网格密度表格区域识别、切片分类（`table` > `title_bar` > `annotation`）、表格与标题栏识别钩子。
 

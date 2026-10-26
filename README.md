@@ -10,7 +10,7 @@ M0 (service skeleton) complete:
 - SQLite task store (WAL) with a strict state machine: `queued → rendering → slicing → ocr → assembling → done`, plus `failed` / `suspended` / `cancelled` recovery paths
 - JWT + tenant verification against fusion-identity (fail-closed; `X-Tenant-Id` header must match token claims)
 - Endpoints: `POST /v1/parse` (JSON path or multipart), `GET /v1/tasks/{id}`, `GET /v1/tasks`, `GET /v1/tasks/{id}/result`, `GET /v1/tasks/{id}/slices/{slice_id}`, `GET /v1/tasks/{id}/review.csv`, `POST /v1/tasks/{id}/retry`, `DELETE /v1/tasks/{id}`, plus `/health`, `/ready`, `/metrics`
-- Input-path allowlist + file-type whitelist on every parse request
+- Input-path allowlist + file-type whitelist + 500MB size cap (PRD M1) on every parse request; running tasks accept `DELETE` and stop at the next stage/slice checkpoint
 - Per-task checkpoints for resume-after-restart (stage-level: rendered pages and slices are cached on disk)
 - Port registered in `architecture/port-registry.yaml` (11491)
 
@@ -24,7 +24,7 @@ M1 (task pipeline) complete:
 - TTL sweeper purges terminal tasks (files + DB rows) after `task.ttl_days`
 - CLI: `fusion-drawing-parser submit|status|result`
 
-M2 (OCR) complete: `GatewayOcrClient` calls fusion-gateway `:11432` vision chat (never `:11434` directly), 502 cold-start retry window, `parse_llm_json` with raw-prose fallback.
+M2 (OCR) complete: `GatewayOcrClient` calls fusion-gateway `:11432` vision chat (never `:11434` directly), 502 cold-start retry window, `parse_llm_json` with raw-prose fallback. Transient failures (network / 429 / 500 / 503) retry up to 3 times with backoff before the task suspends. Prompt templates are versioned (`PROMPT_VERSION`) and packaged under `src/fusion_drawing_parser/prompts/`; a `prompts_dir` override wins over the packaged set. `prompt_version` is recorded in result `params` for provenance. Slice images live under `{data_dir}/slices/{task_id}/`; `/health` reports service version, worker stats, OCR client mode, and gateway reachability + model availability. Test fixtures (standard-frame and hand-drawn degraded sample drawings) live in `tests/fixtures/`, regenerable via `python tests/fixtures/gen_fixtures.py`.
 
 M3 (structure) complete: OpenCV frame / title-bar detection, grid-density table regions, slice classification (`table` > `title_bar` > `annotation`), table and title-bar recognition hooks.
 
