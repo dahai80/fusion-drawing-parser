@@ -1,0 +1,47 @@
+server:
+  host: 127.0.0.1
+  port: 11491
+
+data_dir: ~/.fusion-drawing-parser
+allowed_input_dirs: []          # 输入文件白名单根目录（resolve 后必须落在其中）；空 = 拒绝一切路径输入
+
+gateway:
+  base_url: http://127.0.0.1:11432   # 唯一 LLM 出口；禁止指向 :11434（启动校验拒绝）
+
+identity:
+  url: http://127.0.0.1:11470
+
+ocr:
+  model: Qwen2.5-VL-7B-Instruct-4bit   # mlx served name（model-hub 部署后的 fusion-mlx 可见名）
+  conf_threshold: 0.6
+  cloud_fallback: false
+  cold_start_deadline_s: 300
+
+render:
+  dpi: 200
+  max_pixels: 16000000        # 单页像素上限，超限反推降档 DPI
+  mem_limit_gb: 8
+
+slice:
+  px: 2048
+  overlap_pct: 15
+
+worker:
+  concurrency: 2
+
+task:
+  ttl_days: 7
+
+callback:
+  max_retries: 5
+  allowed_networks:           # 回调目标网段白名单（ipaddress 库格式）
+    - 127.0.0.0/8
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+
+qa:
+  sample_size: 3
+  consistency_floor: 0.7
+
+prompts_dir: ""               # 空 = 内置 prompts/ 目录；领域覆写时指向消费方模板目录

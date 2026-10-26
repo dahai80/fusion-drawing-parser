@@ -2,44 +2,63 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Project Status
+## What This Is
 
-**Placeholder.** This directory has no source code yet — `fusion-drawing-parser` is a planned member of the Fusion monorepo. Everything below describes the conventions it must follow once code lands. Update this file as the project takes shape; delete sections that turn out not to apply.
+`fusion-drawing-parser` — drawing/scanned-document parsing service for the Fusion ecosystem. End-to-end pipeline: PDF/raster ingest → page rendering → grid slicing (figure-frame detection lands in M3) → VLM OCR (via fusion-gateway, M2) → table extraction → confidence-flagged schema-v1 output for fusion-rag ingest. PRD: `~/fusion/architecture/fusion-drawing-parser-prd-1026.md` (GitHub issue #1).
 
-## What This Project Is (TBD)
-
-A drawing/cad file parser for the Fusion ecosystem. Intended input formats and consumers are not yet decided — confirm with the user before building. Likely a Python sub-project (see assumptions below).
+**Status: M1 complete** (task pipeline, worker pool, restart recovery, schema v1 output). M2 (gateway-backed OCR), M3 (figure-frame + tables), M4 (review export + fusion-rag adapter) remain.
 
 ## Monorepo Context
 
-Fusion is a local-first Apple Silicon AI ecosystem: 49 `fusion-*` directories share one `.venv/` at the repo root (`/Users/dahai/fusion`). There is **no root `.git`** — each `fusion-*` sub-project is its own git repository. Commit, branch, and PR happen inside this directory, never at the repo root. See `/Users/dahai/fusion/CLAUDE.md` for the full ecosystem map.
-
-## Environment Setup
+Fusion is a local-first Apple Silicon AI ecosystem; each `fusion-*` is its own git repo (no root `.git`). Shared venv at `/Users/dahai/fusion/.venv` — activate before any Python work:
 
 ```bash
-cd /Users/dahai/fusion
-source .venv/bin/activate   # REQUIRED before any Python work
+source ~/fusion/.venv/bin/activate
+pip install -e ".[test]"
 ```
 
-Python version: repo-wide `.python-version` (currently `3.12`). If this project needs its own dependencies added to the shared venv, regenerate the lock:
+## Build & Run
 
 ```bash
-uv pip compile --python-version 3.12 --index-url http://mirrors.aliyun.com/pypi/simple/ requirements.in -o requirements.lock
+python -m pytest tests/ -q          # all tests (offline; no gateway/identity needed)
+python -m pytest tests/test_worker_e2e.py -v   # M1 end-to-end suite
+ruff check . && ruff format --check .          # CI gates
+./start.sh start|stop|restart|status|log       # daemon on 127.0.0.1:11491
 ```
 
-## Conventions Once Code Exists (per Fusion rules)
+Port 11491 is registered in `~/fusion/architecture/port-registry.yaml` (11400–11499 core segment).
 
-- Build backend: `setuptools` with `[tool.setuptools.packages.find]`; install with `pip install -e ".[test]"`
-- Tests: `pytest tests/`, `asyncio_mode=auto`, `testpaths=["tests"]`; single test via `pytest tests/test_foo.py::test_bar -v`
-- Lint: `ruff check .` / `ruff format .` (configure `[tool.ruff]` in pyproject.toml)
-- Shared libraries: depend on in-tree `fusion-core` (`pip install -e fusion-core` — LLM client, JSON parse, config, logging, FastAPI factory) rather than reinventing
-- LLM calls go through the OpenAI-compatible API on `localhost:11434` (fusion-mlx), preferably via fusion-gateway on `:11432`; use `MLXClient` dependency injection and `_parse_json()` for LLM output parsing
-- Any service port must be registered in `architecture/port-registry.yaml` (root repo), then validated with `python scripts/check-ports.py`
-- If this project ships a daemon, add a `start.sh` (pattern shared by ~24 sibling projects)
+## Architecture
 
-## Code Style (hard rules)
+```
+src/fusion_drawing_parser/
+├── api/            # FastAPI app (fusion-core create_app + tenant middleware), routes, deps, errors
+├── tasks/          # states (transition machine), store (SQLite + checkpoints), ids
+├── pipeline/       # core.py: render (PyMuPDF), grid slice (Pillow), schema-v1 assemble
+├── worker/         # pool (async consumer, restart recovery), ocr.py (M2 injection point)
+├── clients/        # identity client (JWT verify, fail-closed)
+├── config.py       # pydantic AppConfig; env > config file > defaults
+└── logging_setup.py
+```
 
-- Indentation in multiples of 4 spaces
-- No docstrings
-- Logging required — every module logs enough to locate problems
-- Clean up process data after test verification; keep only final outputs and logs
+- Request lifecycle: `POST /v1/parse` → task row (queued) → `WorkerPool.submit` → stages `queued→rendering→slicing→ocr→assembling→done|failed` (see `tasks/states.py` TRANSITIONS — all moves validated).
+- **Restart recovery**: `WorkerPool.recover()` re-spawns all ACTIVE tasks; render/slice artifacts are cached by deterministic path (`{data_dir}/work/{task_id}/`), so re-entered tasks skip completed work. `checkpoints` table exists for page-level resume (M1+).
+- **OCR injection**: `worker/ocr.py` `OcrClient.recognize()` is the M2 seam — M1 stub returns empty text; `build_app(cfg, ocr=...)` accepts a replacement. Real client must call fusion-gateway `:11432`, never fusion-mlx `:11434` (config validator enforces this).
+- **Results**: schema v1 JSON at `{data_dir}/results/{task_id}.json`, exposed via `GET /v1/tasks/{id}/result`. `text_chunks[]` carry `page/bbox/slice_id/ocr_confidence/low_confidence` — the fields fusion-rag needs (upstream issues #84–86).
+- **Auth**: fusion-core tenant middleware verifies JWTs via fusion-identity `:11470`; `/health /ready /metrics` exempt.
+
+## Hard Rules (per `~/fusion/business/AGENTS.md` + PRD §6)
+
+1. All LLM calls go through fusion-gateway `http://127.0.0.1:11432` — never direct to fusion-mlx
+2. Only env vars `FUSION_CLIENT_KEY`, `FUSION_DRAWING_PARSER_PORT`, `FUSION_DRAWING_PARSER_DATA_DIR`; secrets via identity issuance, nothing in `.env`
+3. `config.example.yaml` committed; real values never
+4. No CAD (dwg/dxf) parsing, no editing, no UI, no user store — scope is parse-only (PRD §2)
+5. New tests must run offline (mock the OCR client); real-model tests behind a marker
+
+## Code Style
+
+Indentation in multiples of 4. No docstrings in new code. Logging by default (task-id in every pipeline log line). Fail visibly — loud errors over silent fallbacks.
+
+## Issue Workflow (AGENTS.md)
+
+Implementation happens against GitHub issues (`gh issue view <N> --repo dahai80/fusion-drawing-parser`); after commit + local verification, hand over via `gh issue comment`. Cross-repo issues (fusion-rag #84–86, fusion-mlx #1414) are already filed; comment back on parent issue #1 when upstream landings unblock M2/M4.
