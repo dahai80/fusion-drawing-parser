@@ -9,12 +9,26 @@ M0（服务骨架）已完成：
 - FastAPI 服务，端口 `11491`，基于 `fusion-core`（`create_app`、租户中间件、统一错误体）
 - SQLite 任务库（WAL）+ 严格状态机：`queued → rendering → slicing → ocr → assembling → done`，含 `failed` / `suspended` / `cancelled` 恢复路径
 - 对接 fusion-identity 的 JWT + 租户校验（fail-closed；`X-Tenant-Id` 头须与 token claims 一致）
-- 接口：`POST /v1/parse`、`GET /v1/tasks/{id}`、`GET /v1/tasks`、`POST /v1/tasks/{id}/retry`、`DELETE /v1/tasks/{id}`，以及 `/health`、`/ready`、`/metrics`
+- 接口：`POST /v1/parse`（JSON 路径或 multipart 上传）、`GET /v1/tasks/{id}`、`GET /v1/tasks`、`GET /v1/tasks/{id}/result`、`GET /v1/tasks/{id}/slices/{slice_id}`、`GET /v1/tasks/{id}/review.csv`、`POST /v1/tasks/{id}/retry`、`DELETE /v1/tasks/{id}`，以及 `/health`、`/ready`、`/metrics`
 - 每个解析请求做输入目录白名单 + 文件类型白名单校验
-- 按任务粒度 checkpoint，支持重启后续跑
+- 按任务粒度 checkpoint，支持重启后续跑（阶段级：已渲染页与切片落盘缓存）
 - 端口已登记 `architecture/port-registry.yaml`（11491）
 
-后续里程碑：M1 任务管线（渲染/切片/组装 worker）、M2 OCR 接入、M3 图框与表格提取、M4 治理对接。
+M1（任务管线）已完成：
+
+- worker 池，限并发；排队任务全管线驱动
+- PDF 渲染（PyMuPDF，DPI + 像素上限保护）→ 栅格切片（固定像素 + 重叠）→ 组装 schema v1 → 结果落 `data_dir/results/`
+- `POST /v1/parse` 支持 JSON `file_path` 或 multipart 上传（暂存 `data_dir/uploads/{task_id}/`）
+- 切片下载：`GET /v1/tasks/{id}/slices/{slice_id}`（PNG，租户隔离）
+- 完成回调：HMAC-SHA256 签名（`X-Fusion-Parser-Signature`，密钥来自 `FUSION_CLIENT_KEY`），私网白名单，退避重试，回调失败不改变任务状态
+- TTL 清理器：终态任务超过 `task.ttl_days` 后清理文件 + 数据库记录
+- CLI：`fusion-drawing-parser submit|status|result`
+
+M2（OCR）已完成：`GatewayOcrClient` 走 fusion-gateway `:11432` vision chat（禁止直连 `:11434`），502 冷启动重试窗口，`parse_llm_json` 带纯文本兜底。
+
+M3（结构）已完成：OpenCV 图框/标题栏检测、网格密度表格区域识别、切片分类（`table` > `title_bar` > `annotation`）、表格与标题栏识别钩子。
+
+M4（治理）已完成：低置信度复核 CSV（`GET /v1/tasks/{id}/review.csv`）、fusion-rag 入库适配器（schema v1 → ingest payload）。
 
 ## 依赖
 
@@ -70,11 +84,14 @@ ruff check .
 
 ```
 src/fusion_drawing_parser/
+├── adapters/     # 复核 CSV 导出、fusion-rag 入库 payload
 ├── api/          # FastAPI app、路由、依赖、统一错误
-├── clients/      # fusion-identity JWT 校验
+├── clients/      # fusion-identity JWT 校验、gateway OCR、回调发送
 ├── config.py     # Pydantic 配置 + YAML/env 加载
-├── tasks/        # 状态机、SQLite 存储、可排序 ID
-└── cli/          # 入口（serve）
+├── pipeline/     # 渲染、切片、图框/表格检测、组装 schema v1
+├── tasks/        # 状态机、SQLite 存储、可排序 ID、TTL 清理
+├── worker/       # worker 池 + OCR 客户端接口
+└── cli/          # 入口（serve、submit、status、result）
 ```
 
 ## 许可

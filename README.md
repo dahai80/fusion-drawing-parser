@@ -9,12 +9,26 @@ M0 (service skeleton) complete:
 - FastAPI service on port `11491`, built on `fusion-core` (`create_app`, tenant middleware, unified error envelope)
 - SQLite task store (WAL) with a strict state machine: `queued → rendering → slicing → ocr → assembling → done`, plus `failed` / `suspended` / `cancelled` recovery paths
 - JWT + tenant verification against fusion-identity (fail-closed; `X-Tenant-Id` header must match token claims)
-- Endpoints: `POST /v1/parse`, `GET /v1/tasks/{id}`, `GET /v1/tasks`, `POST /v1/tasks/{id}/retry`, `DELETE /v1/tasks/{id}`, plus `/health`, `/ready`, `/metrics`
+- Endpoints: `POST /v1/parse` (JSON path or multipart), `GET /v1/tasks/{id}`, `GET /v1/tasks`, `GET /v1/tasks/{id}/result`, `GET /v1/tasks/{id}/slices/{slice_id}`, `GET /v1/tasks/{id}/review.csv`, `POST /v1/tasks/{id}/retry`, `DELETE /v1/tasks/{id}`, plus `/health`, `/ready`, `/metrics`
 - Input-path allowlist + file-type whitelist on every parse request
-- Per-task checkpoints for resume-after-restart
+- Per-task checkpoints for resume-after-restart (stage-level: rendered pages and slices are cached on disk)
 - Port registered in `architecture/port-registry.yaml` (11491)
 
-Milestones ahead: M1 task pipeline (render / slice / assemble workers), M2 OCR integration, M3 title-block & table extraction, M4 governance.
+M1 (task pipeline) complete:
+
+- Worker pool with bounded concurrency; queued tasks picked up and driven through the full pipeline
+- PDF render (PyMuPDF, DPI + max-pixel guard) → raster slicing (fixed px, overlap) → assemble schema v1 → result written to `data_dir/results/`
+- `POST /v1/parse` accepts JSON `file_path` or multipart upload (staged under `data_dir/uploads/{task_id}/`)
+- Slice download: `GET /v1/tasks/{id}/slices/{slice_id}` (PNG, tenant-scoped)
+- Completion callback: HMAC-SHA256 signed (`X-Fusion-Parser-Signature`, key from `FUSION_CLIENT_KEY`), private-network allowlist, retry with backoff, callback failure never flips task status
+- TTL sweeper purges terminal tasks (files + DB rows) after `task.ttl_days`
+- CLI: `fusion-drawing-parser submit|status|result`
+
+M2 (OCR) complete: `GatewayOcrClient` calls fusion-gateway `:11432` vision chat (never `:11434` directly), 502 cold-start retry window, `parse_llm_json` with raw-prose fallback.
+
+M3 (structure) complete: OpenCV frame / title-bar detection, grid-density table regions, slice classification (`table` > `title_bar` > `annotation`), table and title-bar recognition hooks.
+
+M4 (governance) complete: low-confidence review CSV (`GET /v1/tasks/{id}/review.csv`), fusion-rag ingest adapter (schema v1 → ingest payload).
 
 ## Requirements
 
@@ -70,11 +84,14 @@ See `architecture/fusion-drawing-parser-archi-plan-1026.md` (workspace) for the 
 
 ```
 src/fusion_drawing_parser/
+├── adapters/     # review CSV export, fusion-rag ingest payload
 ├── api/          # FastAPI app, routes, deps, unified errors
-├── clients/      # fusion-identity JWT verifier
+├── clients/      # fusion-identity JWT verifier, gateway OCR, callback sender
 ├── config.py     # Pydantic config + YAML/env loading
-├── tasks/        # state machine, SQLite store, sortable IDs
-└── cli/          # entry point (serve)
+├── pipeline/     # render, slice, frame/table detection, assemble schema v1
+├── tasks/        # state machine, SQLite store, sortable IDs, TTL maintenance
+├── worker/       # worker pool + OCR client interface
+└── cli/          # entry point (serve, submit, status, result)
 ```
 
 ## License
