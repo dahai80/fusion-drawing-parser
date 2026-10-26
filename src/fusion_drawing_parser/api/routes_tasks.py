@@ -351,7 +351,7 @@ async def retry_task(
     tenant: TenantContext = Depends(deps.get_tenant),
 ) -> TaskStatusResponse:
     task = await deps.get_task_or_404(request, tenant, task_id)
-    if task.status not in (states.FAILED, states.CANCELLED):
+    if task.status not in (states.FAILED, states.CANCELLED, states.SUSPENDED):
         raise errors.ApiError(errors.INVALID_STATE, f"retry not allowed from status {task.status}")
     store = deps.get_store(request)
     updated = store.transition(task_id, states.QUEUED)

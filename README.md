@@ -38,6 +38,7 @@ PRD gap-closure round (PRD §7 / §8.4):
 - `POST /v1/tasks/{id}/retry` and the suspend-backoff requeue now re-dispatch through the worker pool — previously a QUEUED row on an idle pool was never picked up (task stuck `queued` forever).
 - `GET /v1/tasks` `total` is a full count matching the filter (was the page length); CLI `submit` gained `--dpi --slice-px --overlap-pct --model --conf-threshold --cloud-fallback`.
 - Result `stats.stage_ms` carries per-stage durations (`render` / `slice` / `ocr` / `assemble`, PRD §8.4), also exported as the `parser_stage_duration_seconds` histogram on `/metrics`.
+- `POST /v1/tasks/{id}/retry` accepts SUSPENDED tasks too (#2): the suspend-backoff timer lives in the suspending process and dies with it, so operators need a manual "gateway is back, retry now" lever. The automatic 30s requeue path is unchanged; a stale backoff timer no-ops once the task has left SUSPENDED.
 
 ## Requirements
 
