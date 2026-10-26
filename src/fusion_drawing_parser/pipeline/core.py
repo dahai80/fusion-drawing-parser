@@ -107,6 +107,7 @@ def assemble_result(
     text_chunks: list[dict[str, Any]],
     tables: list[dict[str, Any]],
     title_bar: dict[str, Any] | None = None,
+    qa: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
@@ -123,8 +124,14 @@ def assemble_result(
             "pages": len(pages),
             "slices_total": len(slices),
             "low_confidence": sum(1 for c in text_chunks if c.get("low_confidence")),
+            "low_confidence_ratio": round(
+                sum(1 for c in text_chunks if c.get("low_confidence")) / len(slices), 4
+            )
+            if slices
+            else 0.0,
             "tables": len(tables),
         },
+        "qa": qa,
         "text_chunks": text_chunks,
         "tables": tables,
         "slices": slices,

@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 `fusion-drawing-parser` — drawing/scanned-document parsing service for the Fusion ecosystem. End-to-end pipeline: PDF/raster ingest → page rendering → grid slicing (figure-frame detection lands in M3) → VLM OCR (via fusion-gateway, M2) → table extraction → confidence-flagged schema-v1 output for fusion-rag ingest. PRD: `~/fusion/architecture/fusion-drawing-parser-prd-1026.md` (GitHub issue #1).
 
-**Status: M0–M4 complete** (task pipeline, worker pool, restart recovery, schema v1 output, gateway OCR client, callback, frame/title-bar/table extraction, review export, fusion-rag ingest adapter). Remaining: fusion-rag #85 end-to-end verification and fusion-mlx #1414 model tuning (upstream-driven).
+**Status: M0–M5 complete** (task pipeline, worker pool, restart recovery, schema v1 output, gateway OCR client, callback, frame/title-bar/table extraction, review export, fusion-rag ingest adapter, QA sampling self-check + low-confidence stats). Remaining: fusion-rag #85 end-to-end verification and fusion-mlx #1414 model tuning (upstream-driven).
 
 ## Monorepo Context
 

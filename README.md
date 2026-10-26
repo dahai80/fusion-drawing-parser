@@ -30,6 +30,8 @@ M3 (structure) complete: OpenCV frame / title-bar detection, grid-density table 
 
 M4 (governance) complete: low-confidence review CSV (`GET /v1/tasks/{id}/review.csv`), fusion-rag ingest adapter (schema v1 → ingest payload).
 
+M5 (QA) complete: stats carry `low_confidence` count and ratio; per-task sampling self-check (`qa.sample_size` slices re-recognized, consistency vs `qa.consistency_floor`) — on failure the effective confidence threshold is raised across the file and a warning logged; report lands in result `qa`.
+
 ## Requirements
 
 - Python 3.12 (workspace `.venv/` at the fusion repo root)

@@ -30,6 +30,8 @@ M3（结构）已完成：OpenCV 图框/标题栏检测、网格密度表格区�
 
 M4（治理）已完成：低置信度复核 CSV（`GET /v1/tasks/{id}/review.csv`）、fusion-rag 入库适配器（schema v1 → ingest payload）。
 
+M5（质检）已完成：stats 携带低置信度切片数与占比；每任务抽样自检（`qa.sample_size` 个切片二次识别，一致性对比 `qa.consistency_floor`）—— 不达标时全文件上调有效置信度阈值并告警日志；报告写入结果 `qa` 字段。
+
 ## 依赖
 
 - Python 3.12（fusion 仓库根 `.venv/`）

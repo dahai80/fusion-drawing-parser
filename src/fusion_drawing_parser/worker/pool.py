@@ -93,6 +93,9 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback
                 )
             if (i + 1) % 10 == 0 or i + 1 == len(slices):
                 store.update_progress(task_id, {"stage": "ocr", "slices_total": len(slices), "ocr_done": i + 1})
+        qa_report = await pipeline.self_check(
+            slices, text_chunks, ocr, params, cfg.qa, cfg.ocr.conf_threshold
+        )
         _to(store, task_id, states.ASSEMBLING)
 
         if title_bar is None:
@@ -104,7 +107,9 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback
             title_bar = frame_info.get("title_bar_bbox")
         if title_bar is not None:
             title_bar = {"fields": title_bar, "confidence": title_bar_conf}
-        result = pipeline.assemble_result(task, params, pages, slices, text_chunks, tables, title_bar=title_bar)
+        result = pipeline.assemble_result(
+            task, params, pages, slices, text_chunks, tables, title_bar=title_bar, qa=qa_report
+        )
         result_path = pipeline.write_result(cfg.data_dir, task_id, result)
         store.set_result_path(task_id, str(result_path))
         store.transition(task_id, states.DONE)
