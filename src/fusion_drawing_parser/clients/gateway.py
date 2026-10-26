@@ -35,7 +35,7 @@ class GatewayOcrClient:
         self.api_key = cfg.api_key
         self.deadline_s = cfg.ocr.cold_start_deadline_s
         self.prompt_template = self._load_prompt(cfg.prompts_dir)
-        self._client = get_async_client(self.base_url, timeout=120.0)
+        self._client = None  # lazy: get_async_client needs a running event loop
 
     @staticmethod
     def _load_prompt(prompts_dir: str) -> str:
@@ -116,6 +116,8 @@ Never invent values; illegible field -> null with lowered confidence."""
 
         started = time.monotonic()
         attempt = 0
+        if self._client is None:
+            self._client = get_async_client(self.base_url, timeout=120.0)
         while True:
             attempt += 1
             try:

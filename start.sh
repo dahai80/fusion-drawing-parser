@@ -10,9 +10,9 @@ HOST="${FUSION_DRAWING_PARSER_HOST:-127.0.0.1}"
 PID_FILE="$SCRIPT_DIR/.fusion-drawing-parser.pid"
 LOG_DIR="$SCRIPT_DIR/logs"
 
-if [[ -f "$SCRIPT_DIR/../../.venv/bin/activate" ]]; then
+if [[ -f "$SCRIPT_DIR/../.venv/bin/activate" ]]; then
     # shellcheck disable=SC1091
-    source "$SCRIPT_DIR/../../.venv/bin/activate"
+    source "$SCRIPT_DIR/../.venv/bin/activate"
 elif [[ -f "$HOME/fusion/.venv/bin/activate" ]]; then
     # shellcheck disable=SC1091
     source "$HOME/fusion/.venv/bin/activate"
