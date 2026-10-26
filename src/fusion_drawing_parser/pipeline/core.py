@@ -106,6 +106,7 @@ def assemble_result(
     slices: list[dict[str, Any]],
     text_chunks: list[dict[str, Any]],
     tables: list[dict[str, Any]],
+    title_bar: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
@@ -127,7 +128,7 @@ def assemble_result(
         "text_chunks": text_chunks,
         "tables": tables,
         "slices": slices,
-        "title_bar": None,
+        "title_bar": title_bar,
         "errors": [],
     }
 

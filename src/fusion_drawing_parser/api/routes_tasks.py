@@ -1,9 +1,11 @@
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
+from fastapi.responses import FileResponse
 from fusion_core.tenant import TenantContext
 from pydantic import BaseModel, Field
 
@@ -66,24 +68,83 @@ def _validate_file_path(cfg, raw: str) -> Path:
 
 @router.post("/parse", response_model=ParseResponse)
 async def parse(
-    body: ParseRequest,
     request: Request,
     tenant: TenantContext = Depends(deps.get_tenant),
     store: TaskStore = Depends(deps.get_store),
 ) -> ParseResponse:
     cfg = deps.get_config(request)
+    content_type = request.headers.get("content-type", "")
+    if content_type.startswith("multipart/form-data"):
+        return await _parse_multipart(request, tenant, store, cfg)
+    try:
+        raw = await request.json()
+        body = ParseRequest.model_validate(raw)
+    except Exception as exc:
+        raise errors.ApiError(errors.INVALID_PARAM, f"invalid request body: {exc}") from exc
     if not body.file_path:
-        raise errors.ApiError(errors.INVALID_PARAM, "file_path required (multipart upload lands in M1)")
+        raise errors.ApiError(errors.INVALID_PARAM, "file_path required")
     path = _validate_file_path(cfg, body.file_path)
+    return _enqueue(
+        store, request, tenant, str(path), path.name, path.suffix.lower().lstrip("."), body.params, body.callback_url
+    )
+
+
+async def _parse_multipart(request: Request, tenant: TenantContext, store: TaskStore, cfg) -> ParseResponse:
+    form = await request.form()
+    upload = form.get("file")
+    if upload is None or isinstance(upload, str):
+        raise errors.ApiError(errors.INVALID_PARAM, "multipart input requires a 'file' part")
+    name = Path(upload.filename or "").name
+    if not name or Path(name).suffix.lower() not in SUPPORTED_EXTENSIONS:
+        raise errors.ApiError(
+            errors.UNSUPPORTED_TYPE,
+            f"unsupported file type: {Path(name).suffix or '<none>'}",
+            detail={"supported": sorted(SUPPORTED_EXTENSIONS)},
+        )
+    raw_callback = form.get("callback_url")
+    callback_url = raw_callback if isinstance(raw_callback, str) and raw_callback else None
+    params: dict[str, Any] = {}
+    raw_params = form.get("params")
+    if isinstance(raw_params, str) and raw_params:
+        try:
+            params = json.loads(raw_params)
+        except json.JSONDecodeError as exc:
+            raise errors.ApiError(errors.INVALID_PARAM, f"params must be JSON: {exc}") from exc
     task_id = ids.new_id("tsk")
+    staging = cfg.data_dir / "uploads" / task_id
+    staging.mkdir(parents=True, exist_ok=True)
+    dest = staging / name
+    written = 0
+    with open(dest, "wb") as out:
+        while chunk := await upload.read(1 << 20):
+            out.write(chunk)
+            written += len(chunk)
+    logger.info("upload staged: %s (%d bytes) task=%s", dest, written, task_id)
+    return _enqueue(
+        store, request, tenant, str(dest), name, Path(name).suffix.lower().lstrip("."), params, callback_url, task_id
+    )
+
+
+def _enqueue(
+    store: TaskStore,
+    request: Request,
+    tenant: TenantContext,
+    file_path: str,
+    file_name: str,
+    file_type: str,
+    params: dict[str, Any],
+    callback_url: str | None,
+    task_id: str | None = None,
+) -> ParseResponse:
+    task_id = task_id or ids.new_id("tsk")
     store.create_task(
         task_id=task_id,
         tenant_id=tenant.tenant_id,
-        file_path=str(path),
-        file_name=path.name,
-        file_type=path.suffix.lower().lstrip("."),
-        params=body.params,
-        callback_url=body.callback_url,
+        file_path=file_path,
+        file_name=file_name,
+        file_type=file_type,
+        params=params,
+        callback_url=callback_url,
     )
     worker = deps.get_worker(request)
     if worker is not None:
@@ -126,6 +187,26 @@ async def list_tasks(
     store = deps.get_store(request)
     rows = store.list_tasks(tenant.tenant_id, status=status, limit=limit, offset=offset)
     return TaskListResponse(tasks=[_to_status(t) for t in rows], total=len(rows))
+
+
+@router.get("/tasks/{task_id}/slices/{slice_id}")
+async def get_slice(
+    task_id: str,
+    slice_id: str,
+    request: Request,
+    tenant: TenantContext = Depends(deps.get_tenant),
+):
+    task = await deps.get_task_or_404(request, tenant, task_id)
+    if not re.fullmatch(r"slc_\d+_\d+", slice_id):
+        raise errors.ApiError(errors.INVALID_PARAM, f"malformed slice id: {slice_id}")
+    if task.status not in (states.OCR, states.ASSEMBLING, states.DONE):
+        raise errors.ApiError(errors.INVALID_STATE, f"slices unavailable in status {task.status}")
+    cfg = deps.get_config(request)
+    page, idx = slice_id.removeprefix("slc_").split("_", 1)
+    slice_path = cfg.data_dir / "work" / task_id / "slices" / f"p{page}_s{idx}.png"
+    if not slice_path.exists():
+        raise errors.ApiError(errors.TASK_NOT_FOUND, "slice not found")
+    return FileResponse(slice_path, media_type="image/png", headers={"Cache-Control": "immutable"})
 
 
 @router.get("/tasks/{task_id}/result")

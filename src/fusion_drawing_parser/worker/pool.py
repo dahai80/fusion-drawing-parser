@@ -43,16 +43,40 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback
 
         _to(store, task_id, states.SLICING)
         slices: list[dict[str, Any]] = []
+        page_frames: dict[int, dict[str, Any]] = {}
         for page in pages:
-            slices += await asyncio.to_thread(
+            frame_info = await asyncio.to_thread(pipeline.detect_frame, page["path"])
+            page_frames[page["page"]] = frame_info
+            tables = await asyncio.to_thread(pipeline.detect_table_regions, page["path"], frame_info.get("frame_bbox"))
+            page_slices = await asyncio.to_thread(
                 pipeline.slice_page, page, work_dir / "slices", cfg.slice.px, cfg.slice.overlap_pct, cfg.render.dpi
             )
+            slices += pipeline.classify_slices(page_slices, frame_info, tables)
         _to(store, task_id, states.OCR)
         store.update_progress(task_id, {"stage": "ocr", "slices_total": len(slices), "ocr_done": 0})
 
         text_chunks: list[dict[str, Any]] = []
         tables: list[dict[str, Any]] = []
+        title_bar: dict[str, Any] | None = None
+        title_bar_conf = 0.0
         for i, sl in enumerate(slices):
+            if sl.get("kind") == "table":
+                table_json, conf = await ocr.recognize_table(sl, params)
+                if table_json:
+                    tables.append(
+                        {
+                            "table_id": f"tbl_{task_id}_{i}",
+                            "page": sl["page"],
+                            "bbox": sl["bbox"],
+                            "table_json": table_json,
+                            "ocr_confidence": conf,
+                        }
+                    )
+            elif sl.get("kind") == "title_bar" and title_bar is None:
+                fields, conf = await ocr.recognize_title_bar(sl, params)
+                if fields:
+                    title_bar = fields
+                    title_bar_conf = conf
             text, conf, kind = await ocr.recognize(sl, params)
             if text:
                 text_chunks.append(
@@ -71,7 +95,16 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback
                 store.update_progress(task_id, {"stage": "ocr", "slices_total": len(slices), "ocr_done": i + 1})
         _to(store, task_id, states.ASSEMBLING)
 
-        result = pipeline.assemble_result(task, params, pages, slices, text_chunks, tables)
+        if title_bar is None:
+            if page_frames:
+                tb_page = max(page_frames, key=lambda p: page_frames[p].get("frame_bbox") or [0, 0, 0, 0][3])
+            else:
+                tb_page = None
+            frame_info = page_frames.get(tb_page, {}) if page_frames else {}
+            title_bar = frame_info.get("title_bar_bbox")
+        if title_bar is not None:
+            title_bar = {"fields": title_bar, "confidence": title_bar_conf}
+        result = pipeline.assemble_result(task, params, pages, slices, text_chunks, tables, title_bar=title_bar)
         result_path = pipeline.write_result(cfg.data_dir, task_id, result)
         store.set_result_path(task_id, str(result_path))
         store.transition(task_id, states.DONE)

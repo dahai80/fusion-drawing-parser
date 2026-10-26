@@ -52,20 +52,64 @@ class GatewayOcrClient:
 
     async def recognize(self, slice_meta: dict[str, Any], params: dict[str, Any]) -> tuple[str, float, str]:
         image_b64 = base64.b64encode(Path(slice_meta["slice_path"]).read_bytes()).decode()
-        payload = {
+        payload = self._vision_payload(self._prompt(slice_meta["page"], slice_meta["bbox"]), image_b64)
+        body = await self._chat(payload)
+        return self._parse_choice(body)
+
+    _TABLE_PROMPT = """You are an engineering-drawing table extractor. The image contains a material/parameter table.
+Output ONLY a JSON object:
+{"table": {"header": ["col1", ...], "rows": [["cell", ...], ...]}, "confidence": <0.0-1.0>}
+Rules: preserve row/column order; unreadable cells -> null (never invent);
+non-table image -> {"table": null, "confidence": 1.0}."""
+
+    _TITLE_BAR_PROMPT = """You are an engineering-drawing title-bar reader. Extract the title-bar fields.
+Output ONLY a JSON object:
+{"project_name": "<str or null>", "drawing_no": "<str or null>", "version": "<str or null>", "confidence": <0.0-1.0>}
+Never invent values; illegible field -> null with lowered confidence."""
+
+    async def recognize_table(self, slice_meta: dict[str, Any], params: dict[str, Any]) -> tuple[dict | None, float]:
+        image_b64 = base64.b64encode(Path(slice_meta["slice_path"]).read_bytes()).decode()
+        payload = self._vision_payload(self._TABLE_PROMPT, image_b64)
+        body = await self._chat(payload)
+        try:
+            data = parse_llm_json(body["choices"][0]["message"]["content"])
+        except (GatewayOcrError, KeyError, IndexError, TypeError, ValueError) as exc:
+            logger.warning("table extraction unparseable: %s", exc)
+            return None, 0.0
+        conf = max(0.0, min(1.0, float(data.get("confidence", 0.0))))
+        return data.get("table"), conf
+
+    async def recognize_title_bar(
+        self, slice_meta: dict[str, Any], params: dict[str, Any]
+    ) -> tuple[dict | None, float]:
+        image_b64 = base64.b64encode(Path(slice_meta["slice_path"]).read_bytes()).decode()
+        payload = self._vision_payload(self._TITLE_BAR_PROMPT, image_b64)
+        body = await self._chat(payload)
+        try:
+            data = parse_llm_json(body["choices"][0]["message"]["content"])
+        except (GatewayOcrError, KeyError, IndexError, TypeError, ValueError) as exc:
+            logger.warning("title-bar extraction unparseable: %s", exc)
+            return None, 0.0
+        conf = max(0.0, min(1.0, float(data.get("confidence", 0.0))))
+        return data, conf
+
+    def _vision_payload(self, prompt: str, image_b64: str) -> dict[str, Any]:
+        return {
             "model": self.model,
             "messages": [
                 {
                     "role": "user",
                     "content": [
                         {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image_b64}"}},
-                        {"type": "text", "text": self._prompt(slice_meta["page"], slice_meta["bbox"])},
+                        {"type": "text", "text": prompt},
                     ],
                 }
             ],
             "temperature": 0,
             "max_tokens": 2048,
         }
+
+    async def _chat(self, payload: dict[str, Any]) -> dict[str, Any]:
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
@@ -91,7 +135,7 @@ class GatewayOcrClient:
                 continue
             if resp.status_code != 200:
                 raise GatewayOcrError(f"gateway returned {resp.status_code}: {resp.text[:200]}")
-            return self._parse_choice(resp.json())
+            return resp.json()
 
     @staticmethod
     def _parse_choice(body: dict[str, Any]) -> tuple[str, float, str]:
