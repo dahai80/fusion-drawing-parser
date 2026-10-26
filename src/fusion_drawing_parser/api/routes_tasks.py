@@ -5,10 +5,11 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fusion_core.tenant import TenantContext
 from pydantic import BaseModel, Field
 
+from fusion_drawing_parser.adapters import review
 from fusion_drawing_parser.api import deps, errors
 from fusion_drawing_parser.tasks import ids, states
 from fusion_drawing_parser.tasks.store import TaskStore
@@ -221,6 +222,24 @@ async def get_result(
     if not task.result_path or not Path(task.result_path).exists():
         raise errors.ApiError(errors.RESULT_MISSING, "result file missing")
     return json.loads(Path(task.result_path).read_text())
+
+
+@router.get("/tasks/{task_id}/review.csv")
+async def get_review_csv(
+    task_id: str,
+    request: Request,
+    tenant: TenantContext = Depends(deps.get_tenant),
+) -> PlainTextResponse:
+    task = await deps.get_task_or_404(request, tenant, task_id)
+    if task.status != states.DONE:
+        raise errors.ApiError(errors.INVALID_STATE, f"task status is {task.status}, review list not ready")
+    if not task.result_path or not Path(task.result_path).exists():
+        raise errors.ApiError(errors.RESULT_MISSING, "result file missing")
+    result = json.loads(Path(task.result_path).read_text())
+    csv_text = review.review_csv(result)
+    return PlainTextResponse(
+        csv_text, media_type="text/csv", headers={"Content-Disposition": f"attachment; filename=review-{task_id}.csv"}
+    )
 
 
 @router.post("/tasks/{task_id}/retry", response_model=TaskStatusResponse)
