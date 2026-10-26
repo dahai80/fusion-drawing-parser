@@ -14,7 +14,8 @@ identity:
 ocr:
   model: Qwen2.5-VL-7B-Instruct-4bit   # mlx served name（model-hub 部署后的 fusion-mlx 可见名）
   conf_threshold: 0.6
-  cloud_fallback: false
+  cloud_fallback: false                # 低置信度切片经 gateway 云端模型复核（计费路径，默认关）
+  cloud_model: ""                      # cloud_fallback=true 时必填：gateway 可见的云端模型名
   cold_start_deadline_s: 300
 
 render:

@@ -162,3 +162,44 @@ def test_metrics_endpoint(done_task):
     resp = client.get("/metrics")
     assert resp.status_code == 200
     assert "parser" in resp.text or "#" in resp.text  # prometheus exposition
+
+
+def test_parse_batch_endpoint(tmp_path):
+    import fitz
+
+    from fusion_drawing_parser.api.app import build_app
+
+    inputs = tmp_path / "inputs"
+    inputs.mkdir()
+    for i in range(3):
+        doc = fitz.open()
+        page = doc.new_page(width=800, height=600)
+        page.insert_text((50, 50), f"sheet {i}", fontsize=12)
+        (inputs / f"d{i}.pdf").write_bytes(doc.tobytes())
+        doc.close()
+
+    cfg = AppConfig(server=ServerConfig(port=11491), data_dir=tmp_path / "data", allowed_input_dirs=[inputs])
+    app = build_app(cfg, run_worker=False)
+    fi = FakeIdentity()
+    fi.bind("tok-alpha", TENANT_A)
+    app.state.identity_client = fi
+    for mw in app.user_middleware:
+        if getattr(mw.cls, "__name__", "") == "TenantMiddleware":
+            mw.kwargs["verify_jwt"] = fi.verify
+            break
+    app.middleware_stack = None
+    app.build_middleware_stack()
+    with TestClient(app) as client:
+        headers = auth_headers("tok-alpha", TENANT_A)
+        paths = [str(inputs / f"d{i}.pdf") for i in range(3)] + ["/etc/hosts"]
+        resp = client.post("/v1/parse/batch", json={"file_paths": paths}, headers=headers)
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["accepted"] == 3
+        assert len(body["results"]) == 4
+        rejected = [r for r in body["results"] if "error_code" in r]
+        assert rejected and rejected[0]["error_code"] == "PATH_OUTSIDE_ALLOWLIST"
+        # >100 rejected wholesale
+        big = client.post("/v1/parse/batch", json={"file_paths": paths * 40}, headers=headers)
+        assert big.status_code == 400
+        assert "100" in big.json()["message"]

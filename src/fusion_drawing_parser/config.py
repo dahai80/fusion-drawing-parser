@@ -36,6 +36,7 @@ class OcrConfig(BaseModel):
     model: str = "Qwen2.5-VL-7B-Instruct-4bit"
     conf_threshold: float = Field(default=0.6, ge=0.0, le=1.0)
     cloud_fallback: bool = False
+    cloud_model: str = ""  # gateway-visible cloud model name; required when cloud_fallback=true
     cold_start_deadline_s: float = Field(default=300.0, gt=0.0)
 
 

@@ -90,6 +90,47 @@ async def parse(
     )
 
 
+@router.post("/parse/batch")
+async def parse_batch(
+    body: dict[str, Any],
+    request: Request,
+    tenant: TenantContext = Depends(deps.get_tenant),
+    store: TaskStore = Depends(deps.get_store),
+) -> dict[str, Any]:
+    """PRD §M1-1 batch mode: up to 100 files per call, per-file error tolerance."""
+    cfg = deps.get_config(request)
+    file_paths = body.get("file_paths")
+    if not isinstance(file_paths, list) or not file_paths:
+        raise errors.ApiError(errors.INVALID_PARAM, "file_paths (non-empty list) required")
+    if len(file_paths) > 100:
+        raise errors.ApiError(errors.INVALID_PARAM, "batch limited to 100 files")
+    params = body.get("params") or {}
+    callback_url = body.get("callback_url")
+    results: list[dict[str, Any]] = []
+    accepted = 0
+    for raw in file_paths:
+        try:
+            path = _validate_file_path(cfg, str(raw))
+            task_id = ids.new_id("tsk")
+            store.create_task(
+                task_id=task_id,
+                tenant_id=tenant.tenant_id,
+                file_path=str(path),
+                file_name=path.name,
+                file_type=path.suffix.lower().lstrip("."),
+                params=params,
+                callback_url=callback_url,
+            )
+            worker = deps.get_worker(request)
+            if worker is not None:
+                worker.submit(task_id)
+            results.append({"file_path": str(raw), "task_id": task_id, "status": states.QUEUED})
+            accepted += 1
+        except errors.ApiError as exc:
+            results.append({"file_path": str(raw), "error_code": exc.error_code, "message": exc.message})
+    return {"accepted": accepted, "submitted": len(file_paths), "results": results}
+
+
 async def _parse_multipart(request: Request, tenant: TenantContext, store: TaskStore, cfg) -> ParseResponse:
     form = await request.form()
     upload = form.get("file")

@@ -34,6 +34,9 @@ class GatewayOcrClient:
         self.model = cfg.ocr.model
         self.api_key = cfg.api_key
         self.deadline_s = cfg.ocr.cold_start_deadline_s
+        self.cloud_fallback = cfg.ocr.cloud_fallback
+        self.cloud_model = cfg.ocr.cloud_model
+        self.conf_threshold = cfg.ocr.conf_threshold
         self.prompt_template = self._load_prompt(cfg.prompts_dir)
         self._client = None  # lazy: get_async_client needs a running event loop
 
@@ -54,7 +57,21 @@ class GatewayOcrClient:
         image_b64 = base64.b64encode(Path(slice_meta["slice_path"]).read_bytes()).decode()
         payload = self._vision_payload(self._prompt(slice_meta["page"], slice_meta["bbox"]), image_b64)
         body = await self._chat(payload)
-        return self._parse_choice(body)
+        text, conf, kind = self._parse_choice(body)
+        # PRD §M3-5: low-confidence slices get a second pass through the cloud model
+        # (billing path — only when cloud_fallback is explicitly enabled). Still via
+        # the gateway, never direct.
+        if self.cloud_fallback and self.cloud_model and conf < self.conf_threshold and self.cloud_model != self.model:
+            logger.info(
+                "cloud fallback re-OCR slice=%s conf=%.2f model=%s", slice_meta["slice_id"], conf, self.cloud_model
+            )
+            cloud_payload = self._vision_payload(self._prompt(slice_meta["page"], slice_meta["bbox"]), image_b64)
+            cloud_payload["model"] = self.cloud_model
+            cloud_body = await self._chat(cloud_payload)
+            cloud_text, cloud_conf, cloud_kind = self._parse_choice(cloud_body)
+            if cloud_conf > conf:
+                text, conf, kind = cloud_text, cloud_conf, cloud_kind
+        return text, conf, kind
 
     _TABLE_PROMPT = """You are an engineering-drawing table extractor. The image contains a material/parameter table.
 Output ONLY a JSON object:

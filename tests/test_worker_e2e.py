@@ -90,7 +90,9 @@ def test_pdf_end_to_end(worker_client):
     assert len(data["text_chunks"]) == data["stats"]["slices_total"]
     chunk = data["text_chunks"][0]
     assert chunk["page"] == 0
-    assert chunk["ocr_confidence"] == 0.9
+    # cross-validation (PRD §M3-3): the fake OCR embeds bbox in its text, so
+    # overlapping slices "disagree" — one mismatch penalty per chunk (0.9 - 0.1)
+    assert chunk["ocr_confidence"] == pytest.approx(0.8)
     assert chunk["low_confidence"] is False
     assert all(s["slice_path"] for s in data["slices"])
 

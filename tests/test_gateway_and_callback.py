@@ -134,3 +134,64 @@ def test_stats_from_result(tmp_path):
     result.write_text('{"stats": {"slices_total": 7}}')
     assert stats_from_result(result) == {"slices_total": 7}
     assert stats_from_result(tmp_path / "missing.json") == {}
+
+
+def _make_fallback_ocr(handler, cloud_fallback, cloud_model="gpt-4o-vision", threshold=0.6):
+    cfg = AppConfig(
+        gateway=GatewayConfig(base_url="http://127.0.0.1:11432"),
+        ocr=OcrConfig(
+            model="local-vlm", conf_threshold=threshold, cloud_fallback=cloud_fallback, cloud_model=cloud_model
+        ),
+        api_key="test-key",
+    )
+    client = GatewayOcrClient(cfg)
+    client._client = httpx.AsyncClient(base_url="http://127.0.0.1:11432", transport=httpx.MockTransport(handler))
+    return client
+
+
+async def test_cloud_fallback_reocgs_low_confidence(tmp_path):
+    import json as _json
+
+    png = tmp_path / "s.png"
+    png.write_bytes(b"\x89PNG stub")
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model = _json.loads(request.read())["model"]
+        calls.append(model)
+        conf = 0.3 if model == "local-vlm" else 0.95
+        content = _json.dumps({"text": "fixed text", "confidence": conf, "kind": "annotation"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    ocr = _make_fallback_ocr(handler, cloud_fallback=True)
+    text, conf, _ = await ocr.recognize(
+        {"page": 0, "bbox": [0, 0, 10, 10], "slice_path": str(png), "slice_id": "slc_0_0"}, {}
+    )
+    assert calls == ["local-vlm", "gpt-4o-vision"]  # cloud second pass happened
+    assert text == "fixed text" and conf == 0.95  # better cloud result wins
+
+
+async def test_no_cloud_fallback_when_disabled_or_high_confidence(tmp_path):
+    import json as _json
+
+    png = tmp_path / "s.png"
+    png.write_bytes(b"\x89PNG stub")
+    calls = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        model = _json.loads(request.read())["model"]
+        calls.append(model)
+        conf = 0.95 if model == "local-vlm" else 0.99
+        content = _json.dumps({"text": "t", "confidence": conf, "kind": "annotation"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
+
+    # disabled: single call
+    ocr = _make_fallback_ocr(handler, cloud_fallback=False)
+    await ocr.recognize({"page": 0, "bbox": [0, 0, 10, 10], "slice_path": str(png)}, {})
+    assert calls == ["local-vlm"]
+
+    # enabled but high confidence: no second pass
+    calls.clear()
+    ocr = _make_fallback_ocr(handler, cloud_fallback=True)
+    await ocr.recognize({"page": 0, "bbox": [0, 0, 10, 10], "slice_path": str(png)}, {})
+    assert calls == ["local-vlm"]
