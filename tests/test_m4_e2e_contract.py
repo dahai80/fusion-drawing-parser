@@ -123,6 +123,34 @@ def test_ocrhook_without_tenant_header_is_rejected(live_server):
     assert "X-Tenant-Id" in body["detail"]
 
 
+async def test_real_fusion_rag_ocrhook_flow(live_server, monkeypatch):
+    """Drive the REAL fusion-rag OcrHook client against the live server.
+
+    OcrHook._headers currently omits X-Tenant-Id (fusion-rag#88, fix option A =
+    forward the caller's tenant). Inject the header here mirroring the fix; once
+    upstream lands it, remove the _headers patch and this test verifies the fix
+    as-is."""
+    from fusion_rag.engine.ocr_hook import OcrHook
+
+    monkeypatch.setenv("FUSION_RAG_OCR_URL", live_server["base"])
+    monkeypatch.setenv("FUSION_RAG_OCR_API_KEY", "tok-alpha")
+    monkeypatch.setenv("FUSION_RAG_OCR_TIMEOUT", "15")
+    hook = OcrHook()
+
+    def _headers_with_tenant(self):
+        return {"Authorization": "Bearer tok-alpha", "X-Tenant-Id": TENANT_A}
+
+    monkeypatch.setattr(OcrHook, "_headers", _headers_with_tenant)
+
+    chunks = await hook.parse_file(live_server["pdf"])
+    assert chunks, "OcrHook returned no chunks"
+    task_ids = {c["task_id"] for c in chunks}
+    assert len(task_ids) == 1 and all(tid.startswith("tsk_") for tid in task_ids)
+    for c in chunks:
+        assert c["text"] and c["slice_id"]
+        assert isinstance(c["page"], int) and c["ocr_confidence"] is not None
+
+
 def test_real_client_flow_cli_shape(live_server, tmp_path, monkeypatch):
     """CLI contract: submit/status/result/review over the live server."""
     from fusion_drawing_parser.cli import main as cli

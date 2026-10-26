@@ -17,8 +17,7 @@ class FlakyOcr(OcrClient):
 
 def make_slices(n):
     return [
-        {"slice_id": f"slc_0_{i}", "page": 0, "bbox": [0, 0, 10, 10], "slice_path": "", "dpi": 200}
-        for i in range(n)
+        {"slice_id": f"slc_0_{i}", "page": 0, "bbox": [0, 0, 10, 10], "slice_path": "", "dpi": 200} for i in range(n)
     ]
 
 
