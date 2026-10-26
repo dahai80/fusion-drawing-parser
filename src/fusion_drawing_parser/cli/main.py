@@ -26,6 +26,22 @@ def cmd_submit(args) -> int:
         body["file_path"] = args.file
     if getattr(args, "callback_url", None):
         body["callback_url"] = args.callback_url
+    # PRD §M6-3: per-request param overrides forwarded to the API
+    overrides: dict[str, object] = {}
+    for flag, key in (
+        ("dpi", "dpi"),
+        ("slice_px", "slice_px"),
+        ("overlap_pct", "overlap_pct"),
+        ("model", "model"),
+        ("conf_threshold", "conf_threshold"),
+        ("cloud_fallback", "cloud_fallback"),
+    ):
+        value = getattr(args, flag, None)
+        if value is not None:
+            overrides[key] = value
+    if overrides:
+        body["params"] = overrides
+        logger.info("submit with param overrides: %s", overrides)
     resp = httpx.post(f"{args.url}/v1/parse", json=body, headers=_headers(args), timeout=30.0)
     if resp.status_code != 200:
         logger.error("submit failed: %s %s", resp.status_code, resp.text[:300])
@@ -118,6 +134,17 @@ def main(argv: list[str] | None = None) -> int:
     _add_server_args(p_submit)
     p_submit.add_argument("file", help="file path accessible to the server (inside allowed_input_dirs)")
     p_submit.add_argument("--callback-url", default=None, help="completion webhook url")
+    p_submit.add_argument("--dpi", type=int, default=None, help="render DPI override")
+    p_submit.add_argument("--slice-px", type=int, default=None, help="slice size in pixels override")
+    p_submit.add_argument("--overlap-pct", type=float, default=None, help="slice overlap percentage override")
+    p_submit.add_argument("--model", default=None, help="OCR model name override (gateway-routed)")
+    p_submit.add_argument("--conf-threshold", type=float, default=None, help="low-confidence threshold override")
+    p_submit.add_argument(
+        "--cloud-fallback",
+        action="store_true",
+        default=None,
+        help="enable cloud-model fallback for low-confidence slices",
+    )
     p_submit.set_defaults(func=cmd_submit)
 
     p_status = sub.add_parser("status", help="query task status")

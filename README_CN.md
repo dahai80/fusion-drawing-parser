@@ -32,6 +32,13 @@ M4（治理）已完成：低置信度复核 CSV（`GET /v1/tasks/{id}/review.cs
 
 M5（质检）已完成：stats 携带低置信度切片数与占比；每任务抽样自检（`qa.sample_size` 个切片二次识别，一致性对比 `qa.consistency_floor`）—— 不达标时全文件上调有效置信度阈值并告警日志；报告写入结果 `qa` 字段。
 
+PRD 补差轮（PRD §7 / §8.4）：
+
+- 请求级 `params` 覆盖（`dpi`、`slice_px`、`overlap_pct`、`model`、`conf_threshold`、`cloud_fallback`）在 API 层白名单校验（未知键或类型错误返回 400），并端到端生效：渲染/切片几何、网关模型选择、置信度阈值、云端回退均以请求值为准。合并后的参数记录在结果 `params` 中。
+- `POST /v1/tasks/{id}/retry` 与挂起退避重排队现在会重新派发到 worker 池 —— 此前空闲池上的 QUEUED 行永远不会被拾取（任务永久卡在 `queued`）。
+- `GET /v1/tasks` 的 `total` 改为符合过滤条件的全量计数（原为当页条数）；CLI `submit` 新增 `--dpi --slice-px --overlap-pct --model --conf-threshold --cloud-fallback`。
+- 结果 `stats.stage_ms` 携带各阶段耗时（`render` / `slice` / `ocr` / `assemble`，PRD §8.4），同时以 `parser_stage_duration_seconds` 直方图暴露在 `/metrics`。
+
 ## 依赖
 
 - Python 3.12（fusion 仓库根 `.venv/`）

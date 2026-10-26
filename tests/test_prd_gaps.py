@@ -193,3 +193,109 @@ def test_health_reports_worker_and_gateway(tmp_path):
         assert body["worker"]["concurrency"] >= 1
         assert "reachable" in body["gateway"]
         assert "model" in body["gateway"]
+
+
+class RecordingOcr(OcrClient):
+    def __init__(self):
+        self.seen_params: list[dict] = []
+
+    async def recognize(self, slice_meta, params):
+        self.seen_params.append(dict(params))
+        return "annot", 0.99, "annotation"
+
+    async def recognize_table(self, slice_meta, params):
+        return None, 0.0
+
+    async def recognize_title_bar(self, slice_meta, params):
+        return None, 0.0
+
+    async def self_check(self, slices, text_chunks, ocr, params, qa_cfg, conf_threshold):
+        return None
+
+
+def test_unknown_param_rejected_400(tmp_path):
+    app, cfg = _build(tmp_path, ocr=SlowOcr(delay_s=0.0))
+    with TestClient(app) as client:
+        headers = auth_headers("tok-alpha", TENANT_A)
+        pdf = str(cfg.allowed_input_dirs[0] / "drawing.pdf")
+        resp = client.post("/v1/parse", json={"file_path": pdf, "params": {"bogus": 1}}, headers=headers)
+        assert resp.status_code == 400
+        assert "unknown params" in resp.json()["message"]
+        # bool is not an int for dpi even though isinstance(True, int)
+        resp = client.post("/v1/parse", json={"file_path": pdf, "params": {"dpi": True}}, headers=headers)
+        assert resp.status_code == 400
+        # batch endpoint validates params too
+        resp = client.post("/v1/parse/batch", json={"file_paths": [pdf], "params": {"nope": 1}}, headers=headers)
+        assert resp.status_code == 400
+
+
+def test_per_request_params_override_config(tmp_path):
+    ocr = RecordingOcr()
+    app, cfg = _build(tmp_path, ocr=ocr)
+    with TestClient(app) as client:
+        headers = auth_headers("tok-alpha", TENANT_A)
+        pdf = str(cfg.allowed_input_dirs[0] / "drawing.pdf")
+        resp = client.post(
+            "/v1/parse",
+            json={
+                "file_path": pdf,
+                "params": {"dpi": 100, "slice_px": 1024, "model": "test-vlm", "conf_threshold": 0.5},
+            },
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        task_id = resp.json()["task_id"]
+        _wait_status(client, task_id, headers, lambda s: s == states.DONE)
+        result = client.get(f"/v1/tasks/{task_id}/result", headers=headers).json()
+        # merged params recorded in the result (PRD §7)
+        assert result["params"]["dpi"] == 100
+        assert result["params"]["slice_px"] == 1024
+        assert result["params"]["model"] == "test-vlm"
+        assert result["params"]["conf_threshold"] == 0.5
+        # OCR client saw the per-request model, not the config default
+        assert ocr.seen_params and all(p["model"] == "test-vlm" for p in ocr.seen_params)
+        # PRD §8.4: per-stage duration stats
+        stage_ms = result["stats"]["stage_ms"]
+        assert set(stage_ms) >= {"render", "slice", "ocr", "assemble"}
+
+
+def test_retry_redispatches_idle_pool(tmp_path, monkeypatch):
+    ocr = SlowOcr(delay_s=0.0)
+    app, cfg = _build(tmp_path, ocr=ocr)
+    pdf = str(cfg.allowed_input_dirs[0] / "drawing.pdf")
+    real_render = None
+
+    from fusion_drawing_parser import pipeline as pipeline_mod
+
+    real_render = pipeline_mod.render_pages
+
+    def flaky_render(*args, **kwargs):
+        if flaky_render.calls == 0:
+            flaky_render.calls += 1
+            raise RuntimeError("render exploded on first attempt")
+        flaky_render.calls += 1
+        return real_render(*args, **kwargs)
+
+    flaky_render.calls = 0
+    monkeypatch.setattr(pipeline_mod, "render_pages", flaky_render)
+    with TestClient(app) as client:
+        headers = auth_headers("tok-alpha", TENANT_A)
+        task_id = client.post("/v1/parse", json={"file_path": pdf}, headers=headers).json()["task_id"]
+        _wait_status(client, task_id, headers, lambda s: s == states.FAILED)
+        # regression: retry used to leave the task QUEUED forever on an idle pool
+        resp = client.post(f"/v1/tasks/{task_id}/retry", headers=headers)
+        assert resp.status_code == 200
+        final = _wait_status(client, task_id, headers, lambda s: s == states.DONE)
+        assert final["status"] == states.DONE
+
+
+def test_list_total_counts_beyond_limit(tmp_path):
+    app, cfg = _build(tmp_path, ocr=SlowOcr(delay_s=0.0))
+    with TestClient(app) as client:
+        headers = auth_headers("tok-alpha", TENANT_A)
+        pdf = str(cfg.allowed_input_dirs[0] / "drawing.pdf")
+        for _ in range(3):
+            assert client.post("/v1/parse", json={"file_path": pdf}, headers=headers).status_code == 200
+        body = client.get("/v1/tasks", params={"limit": 2}, headers=headers).json()
+        assert len(body["tasks"]) == 2
+        assert body["total"] >= 3

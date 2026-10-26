@@ -75,14 +75,18 @@ class GatewayOcrClient:
         )
 
     async def recognize(self, slice_meta: dict[str, Any], params: dict[str, Any]) -> tuple[str, float, str]:
+        # PRD §7: per-request overrides (validated at the API layer) win over config
+        model = str(params.get("model", self.model))
+        conf_threshold = float(params.get("conf_threshold", self.conf_threshold))
+        cloud_fallback = bool(params.get("cloud_fallback", self.cloud_fallback))
         image_b64 = base64.b64encode(Path(slice_meta["slice_path"]).read_bytes()).decode()
-        payload = self._vision_payload(self._prompt(slice_meta["page"], slice_meta["bbox"]), image_b64)
+        payload = self._vision_payload(self._prompt(slice_meta["page"], slice_meta["bbox"]), image_b64, model)
         body = await self._chat(payload)
         text, conf, kind = self._parse_choice(body)
         # PRD §M3-5: low-confidence slices get a second pass through the cloud model
         # (billing path — only when cloud_fallback is explicitly enabled). Still via
         # the gateway, never direct.
-        if self.cloud_fallback and self.cloud_model and conf < self.conf_threshold and self.cloud_model != self.model:
+        if cloud_fallback and self.cloud_model and conf < conf_threshold and self.cloud_model != model:
             logger.info(
                 "cloud fallback re-OCR slice=%s conf=%.2f model=%s", slice_meta["slice_id"], conf, self.cloud_model
             )
@@ -131,9 +135,9 @@ Never invent values; illegible field -> null with lowered confidence."""
         conf = max(0.0, min(1.0, float(data.get("confidence", 0.0))))
         return data, conf
 
-    def _vision_payload(self, prompt: str, image_b64: str) -> dict[str, Any]:
+    def _vision_payload(self, prompt: str, image_b64: str, model: str | None = None) -> dict[str, Any]:
         return {
-            "model": self.model,
+            "model": model or self.model,
             "messages": [
                 {
                     "role": "user",

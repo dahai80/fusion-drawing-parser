@@ -32,6 +32,13 @@ M4 (governance) complete: low-confidence review CSV (`GET /v1/tasks/{id}/review.
 
 M5 (QA) complete: stats carry `low_confidence` count and ratio; per-task sampling self-check (`qa.sample_size` slices re-recognized, consistency vs `qa.consistency_floor`) — on failure the effective confidence threshold is raised across the file and a warning logged; report lands in result `qa`.
 
+PRD gap-closure round (PRD §7 / §8.4):
+
+- Per-request `params` overrides (`dpi`, `slice_px`, `overlap_pct`, `model`, `conf_threshold`, `cloud_fallback`) are validated at the API layer (whitelist; unknown key or wrong type is a 400) and honored end-to-end: render/slice geometry, gateway model selection, confidence threshold, and cloud fallback all use request values over config defaults. Merged params are recorded in the result `params`.
+- `POST /v1/tasks/{id}/retry` and the suspend-backoff requeue now re-dispatch through the worker pool — previously a QUEUED row on an idle pool was never picked up (task stuck `queued` forever).
+- `GET /v1/tasks` `total` is a full count matching the filter (was the page length); CLI `submit` gained `--dpi --slice-px --overlap-pct --model --conf-threshold --cloud-fallback`.
+- Result `stats.stage_ms` carries per-stage durations (`render` / `slice` / `ocr` / `assemble`, PRD §8.4), also exported as the `parser_stage_duration_seconds` histogram on `/metrics`.
+
 ## Requirements
 
 - Python 3.12 (workspace `.venv/` at the fusion repo root)

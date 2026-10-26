@@ -32,7 +32,7 @@ class _TaskCancelled(Exception):
     pass
 
 
-async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback_sender=None) -> None:
+async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback_sender=None, pool=None) -> None:
     task = store.get_task(task_id)
     if task is None:
         logger.warning("task vanished, skip id=%s", task_id)
@@ -45,22 +45,28 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback
         return
     source = Path(task.file_path)
     work_dir = cfg.data_dir / "work" / task_id
+    # PRD §7: per-request params override config defaults (validated at the API layer)
+    overrides = task.params or {}
     params: dict[str, Any] = {
-        "dpi": cfg.render.dpi,
-        "slice_px": cfg.slice.px,
-        "overlap_pct": cfg.slice.overlap_pct,
-        "model": cfg.ocr.model,
-        "conf_threshold": cfg.ocr.conf_threshold,
+        "dpi": overrides.get("dpi", cfg.render.dpi),
+        "slice_px": overrides.get("slice_px", cfg.slice.px),
+        "overlap_pct": overrides.get("overlap_pct", cfg.slice.overlap_pct),
+        "model": overrides.get("model", cfg.ocr.model),
+        "conf_threshold": overrides.get("conf_threshold", cfg.ocr.conf_threshold),
+        "cloud_fallback": overrides.get("cloud_fallback", cfg.ocr.cloud_fallback),
         "prompt_version": PROMPT_VERSION,
     }
+    conf_threshold = params["conf_threshold"]
     try:
         started = time.monotonic()
+        stage_ms: dict[str, int] = {}
         _to(store, task_id, states.RENDERING)
         result_path: str | None = None
-        with metrics.StageTimer("render"):
+        with metrics.StageTimer("render") as t_render:
             pages = await asyncio.to_thread(
-                pipeline.render_pages, source, work_dir / "pages", cfg.render.dpi, cfg.render.max_pixels
+                pipeline.render_pages, source, work_dir / "pages", params["dpi"], cfg.render.max_pixels
             )
+        stage_ms["render"] = t_render.elapsed_ms
         if _cancelled(store, task_id):
             raise _TaskCancelled()
 
@@ -68,7 +74,7 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback
         slices: list[dict[str, Any]] = []
         page_frames: dict[int, dict[str, Any]] = {}
         errors: list[dict[str, Any]] = []
-        with metrics.StageTimer("slice"):
+        with metrics.StageTimer("slice") as t_slice:
             for page in pages:
                 try:
                     frame_info = await asyncio.to_thread(pipeline.detect_frame, page["path"])
@@ -80,81 +86,84 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback
                         pipeline.slice_page,
                         page,
                         cfg.data_dir / "slices" / task_id,
-                        cfg.slice.px,
-                        cfg.slice.overlap_pct,
-                        cfg.render.dpi,
+                        params["slice_px"],
+                        params["overlap_pct"],
+                        params["dpi"],
                     )
                     slices += pipeline.classify_slices(page_slices, frame_info, tables)
                 except Exception as page_exc:
                     # PRD §5: page-level failures are recorded, not fatal to the whole file
                     logger.warning("page %d failed, recorded to errors: %s", page["page"], page_exc)
                     errors.append({"page": page["page"], "stage": "slicing", "message": str(page_exc)})
+        stage_ms["slice"] = t_slice.elapsed_ms
         _to(store, task_id, states.OCR)
         store.update_progress(task_id, {"stage": "ocr", "slices_total": len(slices), "ocr_done": 0})
 
         text_chunks: list[dict[str, Any]] = []
         tables: list[dict[str, Any]] = []
         title_bar: dict[str, Any] | None = None
-        for i, sl in enumerate(slices):
-            if _cancelled(store, task_id):
-                raise _TaskCancelled()
-            if sl.get("kind") == "table":
+        with metrics.StageTimer("ocr") as t_ocr:
+            for i, sl in enumerate(slices):
+                if _cancelled(store, task_id):
+                    raise _TaskCancelled()
+                if sl.get("kind") == "table":
+                    try:
+                        table_json, conf = await ocr.recognize_table(sl, params)
+                    except Exception as slice_exc:
+                        logger.warning("table slice %s failed: %s", sl["slice_id"], slice_exc)
+                        errors.append(
+                            {"page": sl["page"], "stage": "ocr", "slice_id": sl["slice_id"], "message": str(slice_exc)}
+                        )
+                        table_json, conf = None, 0.0
+                    if table_json:
+                        tables.append(
+                            {
+                                "table_id": f"tbl_{task_id}_{i}",
+                                "page": sl["page"],
+                                "bbox": sl["bbox"],
+                                "table_json": table_json,
+                                "ocr_confidence": conf,
+                            }
+                        )
+                elif sl.get("kind") == "title_bar" and title_bar is None:
+                    try:
+                        fields, conf = await ocr.recognize_title_bar(sl, params)
+                    except Exception as slice_exc:
+                        logger.warning("title-bar slice %s failed: %s", sl["slice_id"], slice_exc)
+                        errors.append(
+                            {"page": sl["page"], "stage": "ocr", "slice_id": sl["slice_id"], "message": str(slice_exc)}
+                        )
+                        fields, conf = None, 0.0
+                    if fields:
+                        title_bar = {"fields": fields, "confidence": conf, "bbox": sl["bbox"], "source": "ocr"}
                 try:
-                    table_json, conf = await ocr.recognize_table(sl, params)
+                    text, conf, kind = await ocr.recognize(sl, params)
                 except Exception as slice_exc:
-                    logger.warning("table slice %s failed: %s", sl["slice_id"], slice_exc)
+                    logger.warning("ocr slice %s failed: %s", sl["slice_id"], slice_exc)
                     errors.append(
                         {"page": sl["page"], "stage": "ocr", "slice_id": sl["slice_id"], "message": str(slice_exc)}
                     )
-                    table_json, conf = None, 0.0
-                if table_json:
-                    tables.append(
+                    continue
+                if text:
+                    text_chunks.append(
                         {
-                            "table_id": f"tbl_{task_id}_{i}",
+                            "chunk_id": f"chk_{task_id}_{i}",
+                            "text": text,
                             "page": sl["page"],
                             "bbox": sl["bbox"],
-                            "table_json": table_json,
+                            "slice_id": sl["slice_id"],
                             "ocr_confidence": conf,
+                            "low_confidence": conf < conf_threshold,
+                            "kind": kind,
                         }
                     )
-            elif sl.get("kind") == "title_bar" and title_bar is None:
-                try:
-                    fields, conf = await ocr.recognize_title_bar(sl, params)
-                except Exception as slice_exc:
-                    logger.warning("title-bar slice %s failed: %s", sl["slice_id"], slice_exc)
-                    errors.append(
-                        {"page": sl["page"], "stage": "ocr", "slice_id": sl["slice_id"], "message": str(slice_exc)}
-                    )
-                    fields, conf = None, 0.0
-                if fields:
-                    title_bar = {"fields": fields, "confidence": conf, "bbox": sl["bbox"], "source": "ocr"}
-            try:
-                text, conf, kind = await ocr.recognize(sl, params)
-            except Exception as slice_exc:
-                logger.warning("ocr slice %s failed: %s", sl["slice_id"], slice_exc)
-                errors.append(
-                    {"page": sl["page"], "stage": "ocr", "slice_id": sl["slice_id"], "message": str(slice_exc)}
-                )
-                continue
-            if text:
-                text_chunks.append(
-                    {
-                        "chunk_id": f"chk_{task_id}_{i}",
-                        "text": text,
-                        "page": sl["page"],
-                        "bbox": sl["bbox"],
-                        "slice_id": sl["slice_id"],
-                        "ocr_confidence": conf,
-                        "low_confidence": conf < cfg.ocr.conf_threshold,
-                        "kind": kind,
-                    }
-                )
-            if (i + 1) % 10 == 0 or i + 1 == len(slices):
-                store.update_progress(task_id, {"stage": "ocr", "slices_total": len(slices), "ocr_done": i + 1})
+                if (i + 1) % 10 == 0 or i + 1 == len(slices):
+                    store.update_progress(task_id, {"stage": "ocr", "slices_total": len(slices), "ocr_done": i + 1})
+        stage_ms["ocr"] = t_ocr.elapsed_ms
         # PRD §M3-3: cross-validate confidences before QA self-check
         pipeline.cross_validate(text_chunks)
-        pipeline.refresh_low_confidence(text_chunks, cfg.ocr.conf_threshold)
-        qa_report = await pipeline.self_check(slices, text_chunks, ocr, params, cfg.qa, cfg.ocr.conf_threshold)
+        pipeline.refresh_low_confidence(text_chunks, conf_threshold)
+        qa_report = await pipeline.self_check(slices, text_chunks, ocr, params, cfg.qa, conf_threshold)
         if _cancelled(store, task_id):
             raise _TaskCancelled()
         _to(store, task_id, states.ASSEMBLING)
@@ -169,19 +178,31 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback
             tb_bbox = frame_info.get("title_bar_bbox")
             if tb_bbox is not None:
                 title_bar = {"fields": None, "confidence": 0.0, "bbox": tb_bbox, "source": "heuristic"}
-        result = pipeline.assemble_result(
-            task,
-            params,
-            pages,
-            slices,
-            text_chunks,
-            tables,
-            title_bar=title_bar,
-            qa=qa_report,
-            duration_ms=int((time.monotonic() - started) * 1000),
-            errors=errors,
-        )
+        with metrics.StageTimer("assemble") as t_assemble:
+            result = pipeline.assemble_result(
+                task,
+                params,
+                pages,
+                slices,
+                text_chunks,
+                tables,
+                title_bar=title_bar,
+                qa=qa_report,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                stage_ms=stage_ms,
+                errors=errors,
+            )
+        stage_ms["assemble"] = t_assemble.elapsed_ms
+        result["stats"]["stage_ms"] = stage_ms
         result_path = pipeline.write_result(cfg.data_dir, task_id, result)
+        logger.info(
+            "task stage timings id=%s render=%dms slice=%dms ocr=%dms assemble=%dms",
+            task_id,
+            stage_ms.get("render", 0),
+            stage_ms.get("slice", 0),
+            stage_ms.get("ocr", 0),
+            stage_ms["assemble"],
+        )
         store.set_result_path(task_id, str(result_path))
         store.transition(task_id, states.DONE)
         metrics.record_terminal_status(states.DONE)
@@ -200,7 +221,7 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback
             store.transition(task_id, states.SUSPENDED, error=[{"code": "GATEWAY_UNAVAILABLE", "message": str(exc)}])
         except Exception:
             logger.exception("failed to suspend task id=%s", task_id)
-        _schedule_resume(store, task_id)
+        _schedule_resume(store, task_id, pool)
     except Exception as exc:
         logger.exception("task failed id=%s", task_id)
         try:
@@ -215,7 +236,7 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback
 SUSPEND_BACKOFF_S = 30.0
 
 
-def _schedule_resume(store: TaskStore, task_id: str, delay_s: float | None = None) -> None:
+def _schedule_resume(store: TaskStore, task_id: str, pool=None, delay_s: float | None = None) -> None:
     """Re-queue a suspended task after a backoff so it resumes when the gateway is back."""
 
     async def _requeue():
@@ -224,6 +245,9 @@ def _schedule_resume(store: TaskStore, task_id: str, delay_s: float | None = Non
         if task is not None and task.status == states.SUSPENDED:
             store.transition(task_id, states.QUEUED)
             logger.info("suspended task re-queued id=%s", task_id)
+            # a QUEUED row alone never wakes an idle pool — nudge the pump
+            if pool is not None:
+                pool.submit(task_id)
 
     asyncio.get_running_loop().create_task(_requeue())
 
@@ -291,7 +315,7 @@ class WorkerPool:
         async def _run():
             async with self._sem:
                 try:
-                    await run_task(task_id, self.store, self.cfg, self.ocr, self.callback_sender)
+                    await run_task(task_id, self.store, self.cfg, self.ocr, self.callback_sender, self)
                 finally:
                     self._running.discard(task_id)
                     self._pump()

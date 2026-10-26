@@ -25,13 +25,15 @@ class StageTimer:
 
     def __init__(self, stage: str):
         self.stage = stage
+        self.elapsed_ms: int = 0
 
     def __enter__(self) -> "StageTimer":
         self._start = time.monotonic()
         return self
 
     def __exit__(self, *_exc) -> None:
-        STAGE_DURATION.labels(stage=self.stage).observe(time.monotonic() - self._start)
+        self.elapsed_ms = int((time.monotonic() - self._start) * 1000)
+        STAGE_DURATION.labels(stage=self.stage).observe(self.elapsed_ms / 1000)
 
 
 def record_terminal_status(status: str) -> None:

@@ -109,6 +109,7 @@ def assemble_result(
     title_bar: dict[str, Any] | None = None,
     qa: dict[str, Any] | None = None,
     duration_ms: int = 0,
+    stage_ms: dict[str, int] | None = None,
     errors: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     return {
@@ -131,6 +132,7 @@ def assemble_result(
             else 0.0,
             "tables": len(tables),
             "duration_ms": duration_ms,
+            "stage_ms": stage_ms or {},
         },
         "qa": qa,
         "text_chunks": text_chunks,

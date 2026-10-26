@@ -147,6 +147,15 @@ class TaskStore:
         params += [limit, offset]
         return [_row_to_task(r) for r in self._conn.execute(sql, tuple(params)).fetchall()]
 
+    def count_tasks(self, tenant_id: str, status: str | None = None) -> int:
+        sql = "SELECT COUNT(*) AS n FROM tasks WHERE tenant_id = ?"
+        params: list[Any] = [tenant_id]
+        if status:
+            sql += " AND status = ?"
+            params.append(status)
+        row = self._conn.execute(sql, tuple(params)).fetchone()
+        return int(row["n"])
+
     def transition(self, task_id: str, target: str, error: list[dict[str, Any]] | None = None) -> TaskRow | None:
         task = self.get_task(task_id)
         if task is None:
