@@ -18,7 +18,7 @@ def _to(store: TaskStore, task_id: str, target: str) -> None:
     store.transition(task_id, target)
 
 
-async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient) -> None:
+async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback_sender=None) -> None:
     task = store.get_task(task_id)
     if task is None:
         logger.warning("task vanished, skip id=%s", task_id)
@@ -36,6 +36,7 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient) -> None:
     }
     try:
         _to(store, task_id, states.RENDERING)
+        result_path: str | None = None
         pages = await asyncio.to_thread(
             pipeline.render_pages, source, work_dir / "pages", cfg.render.dpi, cfg.render.max_pixels
         )
@@ -81,6 +82,27 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient) -> None:
             store.transition(task_id, states.FAILED, error=[{"code": "PIPELINE_ERROR", "message": str(exc)}])
         except Exception:
             logger.exception("failed to mark task failed id=%s", task_id)
+    result_path = store.get_task(task_id).result_path if store.get_task(task_id) else None
+    await _notify(callback_sender, store, task_id, result_path, {})
+
+
+async def _notify(callback_sender, store: TaskStore, task_id: str, result_path: str | None, stats: dict) -> None:
+    if callback_sender is None:
+        return
+    task = store.get_task(task_id)
+    if task is None or not task.callback_url:
+        return
+    result_url = f"/v1/tasks/{task_id}/result"
+    try:
+        from fusion_drawing_parser.clients.callback import stats_from_result
+
+        if not stats and result_path:
+            stats = stats_from_result(result_path)
+        delivered = await callback_sender.send(task, stats, result_url)
+        if not delivered:
+            logger.warning("callback not delivered, task=%s (task status unchanged)", task_id)
+    except Exception:
+        logger.exception("callback dispatch crashed, task=%s", task_id)
 
 
 class WorkerPool:
@@ -90,10 +112,11 @@ class WorkerPool:
     so a re-entered task skips already-rendered pages and already-cut slices.
     """
 
-    def __init__(self, store: TaskStore, cfg, ocr: OcrClient | None = None):
+    def __init__(self, store: TaskStore, cfg, ocr: OcrClient | None = None, callback_sender=None):
         self.store = store
         self.cfg = cfg
         self.ocr = ocr or OcrClient()
+        self.callback_sender = callback_sender
         self._sem = asyncio.Semaphore(cfg.worker.concurrency)
         self._running: set[str] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -112,7 +135,7 @@ class WorkerPool:
         async def _run():
             async with self._sem:
                 try:
-                    await run_task(task_id, self.store, self.cfg, self.ocr)
+                    await run_task(task_id, self.store, self.cfg, self.ocr, self.callback_sender)
                 finally:
                     self._running.discard(task_id)
                     self._pump()

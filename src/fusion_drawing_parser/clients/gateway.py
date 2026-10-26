@@ -1,0 +1,120 @@
+import base64
+import logging
+import time
+from pathlib import Path
+from typing import Any
+
+import httpx
+from fusion_core.http_client import get_async_client
+from fusion_core.parse import parse_llm_json
+
+logger = logging.getLogger(__name__)
+
+_BUILTIN_PROMPT = """You are an engineering-drawing OCR engine.
+Read the drawing slice image and extract ALL text content.
+Recognize: dimension numbers, annotations, legend text, technical notes, title-bar fields, handwritten marks.
+Rules:
+- Output ONLY a JSON object:
+  {"text": "<all recognized text, one item per line>", "confidence": <0.0-1.0>,
+   "kind": "annotation|dimension|legend|note|title_bar"}
+- Never invent content; empty image areas -> {"text": "", "confidence": 1.0}
+- Lower your confidence for blurry, handwritten, or line-occluded text.
+{context}"""
+
+
+class GatewayOcrError(Exception):
+    pass
+
+
+class GatewayOcrClient:
+    """VLM OCR via fusion-gateway (:11432). Never calls fusion-mlx :11434 directly."""
+
+    def __init__(self, cfg):
+        self.base_url = cfg.gateway.base_url.rstrip("/")
+        self.model = cfg.ocr.model
+        self.api_key = cfg.api_key
+        self.deadline_s = cfg.ocr.cold_start_deadline_s
+        self.prompt_template = self._load_prompt(cfg.prompts_dir)
+        self._client = get_async_client(self.base_url, timeout=120.0)
+
+    @staticmethod
+    def _load_prompt(prompts_dir: str) -> str:
+        p = Path(prompts_dir) / "drawing_ocr.txt"
+        if p.exists():
+            return p.read_text()
+        return _BUILTIN_PROMPT
+
+    def _prompt(self, page: int, bbox: list[int]) -> str:
+        # str.replace, not .format: the template contains literal JSON braces
+        return self.prompt_template.replace(
+            "{context}", f"Context: page {page}, pixel bbox {bbox}. OCR confidence must reflect legibility."
+        )
+
+    async def recognize(self, slice_meta: dict[str, Any], params: dict[str, Any]) -> tuple[str, float, str]:
+        image_b64 = base64.b64encode(Path(slice_meta["slice_path"]).read_bytes()).decode()
+        payload = {
+            "model": self.model,
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image_b64}"}},
+                        {"type": "text", "text": self._prompt(slice_meta["page"], slice_meta["bbox"])},
+                    ],
+                }
+            ],
+            "temperature": 0,
+            "max_tokens": 2048,
+        }
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+
+        started = time.monotonic()
+        attempt = 0
+        while True:
+            attempt += 1
+            try:
+                resp = await self._client.post("/v1/chat/completions", json=payload, headers=headers)
+            except httpx.HTTPError as exc:
+                if time.monotonic() - started > self.deadline_s:
+                    raise GatewayOcrError(f"gateway unreachable beyond deadline: {exc}") from exc
+                logger.warning("gateway call failed (attempt %d), retrying: %s", attempt, exc)
+                await _backoff(attempt)
+                continue
+            if resp.status_code == 502:
+                # fusion-mlx cold-start window: model weights loading, retry until deadline
+                if time.monotonic() - started > self.deadline_s:
+                    raise GatewayOcrError(f"gateway 502 beyond cold-start deadline {self.deadline_s}s")
+                logger.info("gateway 502 (cold start?), retrying attempt=%d", attempt)
+                await _backoff(attempt)
+                continue
+            if resp.status_code != 200:
+                raise GatewayOcrError(f"gateway returned {resp.status_code}: {resp.text[:200]}")
+            return self._parse_choice(resp.json())
+
+    @staticmethod
+    def _parse_choice(body: dict[str, Any]) -> tuple[str, float, str]:
+        try:
+            content = body["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise GatewayOcrError(f"unexpected gateway response shape: {str(body)[:200]}") from exc
+        try:
+            data = parse_llm_json(content)
+        except ValueError:
+            # non-JSON prose: treat the whole content as recognized text, low confidence
+            logger.warning("OCR output not JSON, accepting raw text at low confidence")
+            return content.strip(), 0.4, "annotation"
+        text = str(data.get("text", "")).strip()
+        confidence = float(data.get("confidence", 0.0))
+        kind = str(data.get("kind", "annotation"))
+        if not 0.0 <= confidence <= 1.0:
+            logger.warning("confidence out of range %s, clamping", confidence)
+            confidence = max(0.0, min(1.0, confidence))
+        return text, confidence, kind
+
+
+async def _backoff(attempt: int) -> None:
+    import asyncio
+
+    await asyncio.sleep(min(2**attempt, 10))

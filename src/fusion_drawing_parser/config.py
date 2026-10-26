@@ -59,6 +59,7 @@ class TaskConfig(BaseModel):
 
 
 class CallbackConfig(BaseModel):
+    key: str = ""
     max_retries: int = Field(default=5, ge=0)
     allowed_networks: list[str] = Field(
         default_factory=lambda: ["127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
@@ -114,6 +115,7 @@ def load_config(path: str | Path | None = None) -> AppConfig:
     cfg.server.port = get_env("FUSION_DRAWING_PARSER_PORT", cfg.server.port, cast=int)
     data_dir = get_env("FUSION_DRAWING_PARSER_DATA_DIR", str(cfg.data_dir))
     cfg.data_dir = Path(data_dir).expanduser()
+    cfg.callback.key = get_env("FUSION_CLIENT_KEY", cfg.callback.key)
     try:
         cfg.api_key = load_api_key("fusion-drawing-parser")
     except KeyError:

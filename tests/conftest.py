@@ -79,6 +79,7 @@ def tenant_b_headers():
 def make_task_id():
     def _make() -> str:
         return ids.new_id("tsk")
+
     return _make
 
 

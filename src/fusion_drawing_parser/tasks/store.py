@@ -137,9 +137,7 @@ class TaskStore:
         row = self._conn.execute(sql, params).fetchone()
         return _row_to_task(row) if row else None
 
-    def list_tasks(
-        self, tenant_id: str, status: str | None = None, limit: int = 50, offset: int = 0
-    ) -> list[TaskRow]:
+    def list_tasks(self, tenant_id: str, status: str | None = None, limit: int = 50, offset: int = 0) -> list[TaskRow]:
         sql = "SELECT * FROM tasks WHERE tenant_id = ?"
         params: list[Any] = [tenant_id]
         if status:
@@ -202,6 +200,13 @@ class TaskStore:
             "SELECT page, key, state_json FROM checkpoints WHERE task_id = ? AND stage = ?", (task_id, stage)
         ).fetchall()
         return {(r["page"], r["key"]): json.loads(r["state_json"]) for r in rows}
+
+    def finished_before(self, cutoff: float) -> list[str]:
+        rows = self._conn.execute(
+            "SELECT task_id FROM tasks WHERE finished_at IS NOT NULL AND finished_at < ?",
+            (cutoff,),
+        ).fetchall()
+        return [r["task_id"] for r in rows]
 
     def delete_task_artifacts(self, task_id: str) -> None:
         with self._conn:

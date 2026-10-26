@@ -46,9 +46,7 @@ class TaskListResponse(BaseModel):
 
 def _validate_file_path(cfg, raw: str) -> Path:
     if not cfg.allowed_input_dirs:
-        raise errors.ApiError(
-            errors.PATH_OUTSIDE_ALLOWLIST, "no input directories configured, path input disabled"
-        )
+        raise errors.ApiError(errors.PATH_OUTSIDE_ALLOWLIST, "no input directories configured, path input disabled")
     path = Path(raw).expanduser()
     try:
         resolved = path.resolve()
@@ -152,9 +150,7 @@ async def retry_task(
 ) -> TaskStatusResponse:
     task = await deps.get_task_or_404(request, tenant, task_id)
     if task.status not in (states.FAILED, states.CANCELLED):
-        raise errors.ApiError(
-            errors.INVALID_STATE, f"retry not allowed from status {task.status}"
-        )
+        raise errors.ApiError(errors.INVALID_STATE, f"retry not allowed from status {task.status}")
     store = deps.get_store(request)
     updated = store.transition(task_id, states.QUEUED)
     return _to_status(updated)
