@@ -61,10 +61,11 @@ async def test_gateway_failure_suspends_then_requeues(env, monkeypatch):
     pool.start()
     await asyncio.sleep(0.6)
     task = store.get_task(task_id)
-    # oscillates suspended -> queued -> (re-run) suspended while the gateway is down;
-    # never FAILED. The requeue must re-drive the pool: >= 2 spawns proves the pump
-    # was nudged after the backoff (regression: a QUEUED row alone never re-dispatched).
-    assert task.status in (states.SUSPENDED, states.QUEUED), task.status
+    # oscillates suspended -> queued -> re-run (rendering/ocr) -> suspended while
+    # the gateway is down; never FAILED or terminal. The requeue must re-drive the
+    # pool: >= 2 spawns proves the pump was nudged after the backoff (regression:
+    # a QUEUED row alone never re-dispatched).
+    assert task.status in states.ACTIVE_STATES, task.status
     assert recovered_seen.count(task_id) >= 2, recovered_seen
     store.close()
 
