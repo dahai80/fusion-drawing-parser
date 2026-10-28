@@ -138,6 +138,10 @@ def main() -> None:
     from fusion_drawing_parser.worker.ocr import OcrClient
 
     cfg = load_config()
+    # #3: process title must carry the product name — bare "Python" in ps is untraceable
+    from fusion_core.proc import set_process_title
+
+    set_process_title(f"fusion-drawing-parser serve :{cfg.server.port}")
     ocr: OcrClient | None = None
     if cfg.api_key:
         ocr = GatewayOcrClient(cfg)

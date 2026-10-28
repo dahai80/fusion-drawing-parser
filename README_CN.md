@@ -39,6 +39,11 @@ PRD 补差轮（PRD §7 / §8.4）：
 - `GET /v1/tasks` 的 `total` 改为符合过滤条件的全量计数（原为当页条数）；CLI `submit` 新增 `--dpi --slice-px --overlap-pct --model --conf-threshold --cloud-fallback`。
 - 结果 `stats.stage_ms` 携带各阶段耗时（`render` / `slice` / `ocr` / `assemble`，PRD §8.4），同时以 `parser_stage_duration_seconds` 直方图暴露在 `/metrics`。
 
+运维轮（#3 / #4）：
+
+- **进程标题（#3）**：serve 进程在 `ps`/活动监视器中显示为 `fusion-drawing-parser serve :11491`（此前裸 `Python`），通过 `fusion_core.proc.set_process_title` 实现（fail-open；`setproctitle` 为硬依赖）。
+- **配置单点解析（#4）**：端口 / 数据目录 / client-key 环境变量解析迁移到 `fusion_core.config`（`service_port("drawing-parser")`、`service_data_dir("drawing-parser")`、`client_key()`），config Phase 2.2。环境变量契约不变：`FUSION_DRAWING_PARSER_PORT`、`FUSION_DRAWING_PARSER_DATA_DIR`、`FUSION_CLIENT_KEY`；端口环境变量格式非法时快速失败抛 `ValueError`；client key 缺失时 dev 告警 / prod 抛错，遵循 config-conventions。
+
 ## 依赖
 
 - Python 3.12（fusion 仓库根 `.venv/`）
@@ -73,7 +78,7 @@ ruff check .
 
 ## 配置
 
-默认值全部在 `config.example.yaml`。覆盖方式：复制为 `config.yaml`，或用 `FUSION_DRAWING_PARSER_CONFIG` 指向 YAML 文件。环境变量覆盖：`PORT`、`DATA_DIR`。API key 走 `fusion-core.load_api_key`（`FUSION_DRAWING_PARSER_API_KEY`）。
+默认值全部在 `config.example.yaml`。覆盖方式：复制为 `config.yaml`，或用 `FUSION_DRAWING_PARSER_CONFIG` 指向 YAML 文件。环境变量覆盖（经 `fusion_core.config` 单点解析，#4）：`FUSION_DRAWING_PARSER_PORT`、`FUSION_DRAWING_PARSER_DATA_DIR`、`FUSION_CLIENT_KEY`。API key 走 `fusion-core.load_api_key`（`FUSION_DRAWING_PARSER_API_KEY`）。
 
 主要配置段：
 

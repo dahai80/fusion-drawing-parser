@@ -40,6 +40,11 @@ PRD gap-closure round (PRD §7 / §8.4):
 - Result `stats.stage_ms` carries per-stage durations (`render` / `slice` / `ocr` / `assemble`, PRD §8.4), also exported as the `parser_stage_duration_seconds` histogram on `/metrics`.
 - `POST /v1/tasks/{id}/retry` accepts SUSPENDED tasks too (#2): the suspend-backoff timer lives in the suspending process and dies with it, so operators need a manual "gateway is back, retry now" lever. The automatic 30s requeue path is unchanged; a stale backoff timer no-ops once the task has left SUSPENDED.
 
+Ops round (#3 / #4):
+
+- **Process title (#3)**: the serve process shows as `fusion-drawing-parser serve :11491` in `ps`/Activity Monitor (was bare `Python`), via `fusion_core.proc.set_process_title` (fail-open; `setproctitle` is a hard dependency).
+- **Single-point config resolution (#4)**: port / data-dir / client-key env resolution migrated to `fusion_core.config` (`service_port("drawing-parser")`, `service_data_dir("drawing-parser")`, `client_key()`), config Phase 2.2. Env contract unchanged: `FUSION_DRAWING_PARSER_PORT`, `FUSION_DRAWING_PARSER_DATA_DIR`, `FUSION_CLIENT_KEY`; a malformed port env now fails fast with `ValueError`; unset client key dev-warns / prod-raises per config-conventions.
+
 ## Requirements
 
 - Python 3.12 (workspace `.venv/` at the fusion repo root)
@@ -74,7 +79,7 @@ ruff check .
 
 ## Configuration
 
-All defaults live in `config.example.yaml`. Overrides: copy to `config.yaml`, or point `FUSION_DRAWING_PARSER_CONFIG` at a YAML file. Env overrides: `PORT`, `DATA_DIR`. API key resolution goes through `fusion-core.load_api_key` (`FUSION_DRAWING_PARSER_API_KEY`).
+All defaults live in `config.example.yaml`. Overrides: copy to `config.yaml`, or point `FUSION_DRAWING_PARSER_CONFIG` at a YAML file. Env overrides (single-point resolution via `fusion_core.config`, #4): `FUSION_DRAWING_PARSER_PORT`, `FUSION_DRAWING_PARSER_DATA_DIR`, `FUSION_CLIENT_KEY`. API key resolution goes through `fusion-core.load_api_key` (`FUSION_DRAWING_PARSER_API_KEY`).
 
 Key sections:
 

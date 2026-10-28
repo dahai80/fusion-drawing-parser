@@ -3,7 +3,7 @@ import os
 from pathlib import Path
 
 import yaml
-from fusion_core.config import get_env, load_api_key
+from fusion_core.config import client_key, load_api_key, service_data_dir, service_port
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 logger = logging.getLogger(__name__)
@@ -113,10 +113,11 @@ def load_config(path: str | Path | None = None) -> AppConfig:
     else:
         logger.info("no config file found, using defaults")
     cfg = AppConfig(**raw)
-    cfg.server.port = get_env("FUSION_DRAWING_PARSER_PORT", cfg.server.port, cast=int)
-    data_dir = get_env("FUSION_DRAWING_PARSER_DATA_DIR", str(cfg.data_dir))
-    cfg.data_dir = Path(data_dir).expanduser()
-    cfg.callback.key = get_env("FUSION_CLIENT_KEY", cfg.callback.key)
+    # single-point resolution (fusion_core.config, config-conventions §1/§2 — #4):
+    # env FUSION_DRAWING_PARSER_PORT / FUSION_DRAWING_PARSER_DATA_DIR / FUSION_CLIENT_KEY
+    cfg.server.port = service_port("drawing-parser", default=cfg.server.port)
+    cfg.data_dir = service_data_dir("drawing-parser", default=cfg.data_dir)
+    cfg.callback.key = client_key() or cfg.callback.key
     try:
         cfg.api_key = load_api_key("fusion-drawing-parser")
     except KeyError:
