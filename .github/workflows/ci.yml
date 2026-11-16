@@ -44,6 +44,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install git+https://github.com/dahai80/fusion-core.git@v0.12.1
           pip install -e ".[test]"
+          pip install ruff
 
       - name: Ruff lint
         run: ruff check .
