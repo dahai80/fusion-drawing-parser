@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    # issue #5 (fusion#2 checklist): docs-only changes skip CI entirely
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - ".gitignore"
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - ".gitignore"
+
+# issue #5 (fusion#2 checklist): cancel superseded runs on the same
+# branch/PR — repeated push does not queue another full run behind the
+# previous one.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Lint + Test (py3.12)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        # fusion-core is the in-tree workspace base (github.com/dahai80/fusion-core),
+        # not on PyPI — pin the tag so CI is deterministic; bump alongside pyproject.
+        run: |
+          python -m pip install --upgrade pip
+          pip install git+https://github.com/dahai80/fusion-core.git@v0.12.1
+          pip install -e ".[test]"
+          pip install ruff
+
+      - name: Ruff lint
+        run: ruff check .
+
+      - name: Ruff format check
+        run: ruff format --check .
+
+      - name: Test
+        run: python -m pytest tests/ -q
