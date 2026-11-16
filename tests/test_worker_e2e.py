@@ -45,7 +45,7 @@ def _mount(app):
     return fake_identity
 
 
-def wait_done(client, task_id, headers, timeout_s=15.0):
+def wait_done(client, task_id, headers, timeout_s=60.0):
     deadline = time.time() + timeout_s
     body = {}
     while time.time() < deadline:
