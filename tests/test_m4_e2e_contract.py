@@ -130,6 +130,9 @@ async def test_real_fusion_rag_ocrhook_flow(live_server, monkeypatch):
     request context (or FUSION_RAG_OCR_TENANT_ID fallback for background jobs) and
     forwards X-Tenant-Id. The fallback env is the single-tenant/background path this
     test exercises — no client patching."""
+    # cross-repo integration test: needs the workspace sibling package installed
+    # (pip install -e ../fusion-rag); CI has no workspace — skip honestly there
+    pytest.importorskip("fusion_rag")
     from fusion_rag.engine.ocr_hook import OcrHook
 
     monkeypatch.setenv("FUSION_RAG_OCR_URL", live_server["base"])
