@@ -3,14 +3,19 @@ name: CI
 on:
   push:
     branches: [main]
+    # issue #5 (fusion#2 checklist): docs-only changes skip CI entirely
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - ".gitignore"
   pull_request:
     branches: [main]
-  # issue #5 (fusion#2 checklist): docs-only changes skip CI entirely
-  paths-ignore:
-    - "**.md"
-    - "docs/**"
-    - "LICENSE"
-    - ".gitignore"
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+      - ".gitignore"
 
 # issue #5 (fusion#2 checklist): cancel superseded runs on the same
 # branch/PR — repeated push does not queue another full run behind the
