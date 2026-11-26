@@ -1,14 +1,12 @@
-"""M4 end-to-end contract test: simulate fusion-rag's OcrHook client flow
-(dahai80/fusion-rag#87) against a live uvicorn server.
+# M4 end-to-end contract test: simulate fusion-rag's OcrHook client flow
+# (dahai80/fusion-rag#87) against a live uvicorn server.
 
-OcrHook flow: POST /v1/parse {file_path} -> task_id; poll GET /v1/tasks/{id};
-GET /v1/tasks/{id}/result -> schema v1 text_chunks. Fusion-rag stamps task_id
-onto chunks itself, so the server contract is exactly what this test drives.
+# OcrHook flow: POST /v1/parse {file_path} -> task_id; poll GET /v1/tasks/{id};
+# GET /v1/tasks/{id}/result -> schema v1 text_chunks. Fusion-rag stamps task_id
+# onto chunks itself, so the server contract is exactly what this test drives.
 
-Known gap (fusion-rag#88): the real OcrHook sends no X-Tenant-Id — our tenant
-middleware rejects with 401. Asserted here as the documented upstream blocker.
-"""
-
+# Known gap (fusion-rag#88): the real OcrHook sends no X-Tenant-Id — our tenant
+# middleware rejects with 401. Asserted here as the documented upstream blocker.
 import threading
 import time
 
@@ -75,8 +73,8 @@ def _headers(token, tenant=TENANT_A):
     return {"Authorization": f"Bearer {token}", "X-Tenant-Id": tenant}
 
 
+# Full OcrHook flow over real HTTP: submit -> poll -> result -> slices.
 def test_ocrhook_contract_end_to_end(live_server):
-    """Full OcrHook flow over real HTTP: submit -> poll -> result -> slices."""
     base = live_server["base"]
     client = httpx.Client(timeout=10.0)
 
@@ -103,14 +101,14 @@ def test_ocrhook_contract_end_to_end(live_server):
     for c in chunks:
         c["task_id"] = task_id
         assert c["slice_id"]
-        # slice evidence URL fetchable (PRD §4.2 溯源跳转)
+        # slice evidence URL fetchable (PRD §4.2 provenance jump)
         img = client.get(f"{base}/v1/tasks/{task_id}/slices/{c['slice_id']}", headers=_headers("tok-alpha"))
         assert img.status_code == 200
         assert img.headers["content-type"] == "image/png"
 
 
+# Documents fusion-rag#88: headerless OcrHook gets 401 at the door.
 def test_ocrhook_without_tenant_header_is_rejected(live_server):
-    """Documents fusion-rag#88: headerless OcrHook gets 401 at the door."""
     base = live_server["base"]
     client = httpx.Client(timeout=10.0)
     resp = client.post(
@@ -123,13 +121,14 @@ def test_ocrhook_without_tenant_header_is_rejected(live_server):
     assert "X-Tenant-Id" in body["detail"]
 
 
-async def test_real_fusion_rag_ocrhook_flow(live_server, monkeypatch):
-    """Drive the REAL fusion-rag OcrHook client against the live server, unmodified.
+# Drive the REAL fusion-rag OcrHook client against the live server, unmodified.
 
-    fusion-rag#88 is fixed upstream (8edfbd0): OcrHook resolves the tenant from the
-    request context (or FUSION_RAG_OCR_TENANT_ID fallback for background jobs) and
-    forwards X-Tenant-Id. The fallback env is the single-tenant/background path this
-    test exercises — no client patching."""
+
+#     fusion-rag#88 is fixed upstream (8edfbd0): OcrHook resolves the tenant from the
+#     request context (or FUSION_RAG_OCR_TENANT_ID fallback for background jobs) and
+#     forwards X-Tenant-Id. The fallback env is the single-tenant/background path this
+#     test exercises — no client patching.
+async def test_real_fusion_rag_ocrhook_flow(live_server, monkeypatch):
     # cross-repo integration test: needs the workspace sibling package installed
     # (pip install -e ../fusion-rag); CI has no workspace — skip honestly there
     pytest.importorskip("fusion_rag")
@@ -150,8 +149,8 @@ async def test_real_fusion_rag_ocrhook_flow(live_server, monkeypatch):
         assert isinstance(c["page"], int) and c["ocr_confidence"] is not None
 
 
+# CLI contract: submit/status/result/review over the live server.
 def test_real_client_flow_cli_shape(live_server, tmp_path, monkeypatch):
-    """CLI contract: submit/status/result/review over the live server."""
     from fusion_drawing_parser.cli import main as cli
 
     base = live_server["base"]

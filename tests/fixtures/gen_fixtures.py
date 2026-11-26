@@ -1,10 +1,8 @@
-"""Regenerate the sample-drawing fixtures (PRD NFR-8.5: 公开规范图 + 手绘退化图).
+# Regenerate the sample-drawing fixtures (PRD NFR-8.5: standard frame + hand-drawn degraded).
 
-Run:  python tests/fixtures/gen_fixtures.py
-Outputs tests/fixtures/standard_frame.png and tests/fixtures/handdrawn_degraded.png.
-Committed on purpose — tests consume the binaries, this script documents their origin.
-"""
-
+# Run:  python tests/fixtures/gen_fixtures.py
+# Outputs tests/fixtures/standard_frame.png and tests/fixtures/handdrawn_degraded.png.
+# Committed on purpose — tests consume the binaries, this script documents their origin.
 import random
 from pathlib import Path
 
@@ -17,10 +15,10 @@ W, H = 1600, 1130  # ~A3 landscape at low dpi
 def draw_standard() -> Image.Image:
     img = Image.new("L", (W, H), 255)
     d = ImageDraw.Draw(img)
-    # outer frame + inner margin (标准图框)
+    # outer frame + inner margin (standard frame)
     d.rectangle([20, 20, W - 20, H - 20], outline=0, width=4)
     d.rectangle([60, 60, W - 60, H - 60], outline=0, width=2)
-    # title bar bottom-right (标题栏)
+    # title bar bottom-right
     tb = [W - 560, H - 200, W - 60, H - 60]
     d.rectangle(tb, outline=0, width=2)
     for i in range(1, 4):
@@ -29,7 +27,7 @@ def draw_standard() -> Image.Image:
     d.text((tb[0] + 10, tb[1] + 8), "PROJECT: DEMO BUILDING", fill=0)
     d.text((tb[0] + 10, tb[1] + 43), "DWG NO: S-102", fill=0)
     d.text((tb[0] + 10, tb[1] + 78), "VERSION: A", fill=0)
-    # material table (材料表) top-right
+    # material table top-right
     tbl = [W - 560, 100, W - 60, 380]
     d.rectangle(tbl, outline=0, width=2)
     for i in range(1, 5):

@@ -28,16 +28,16 @@ def _digit_confusable(text: str) -> bool:
     return bool(_DIGIT_CONFUSABLE.search(text or ""))
 
 
+# Adjust ocr_confidence in place using two signals (PRD §M3-3):
+
+#     1. Overlap consistency: chunks from overlapping slices that agree (normalized
+#        text equal / containment) confirm each other; disagreements penalize both.
+#     2. Digit sanity: lookalike characters inside numeric runs ("3OO") penalize.
+
+
+#     Returns the number of chunks whose confidence changed. Callers recompute
+#     low_confidence flags afterwards.
 def cross_validate(text_chunks: list[dict[str, Any]]) -> int:
-    """Adjust ocr_confidence in place using two signals (PRD §M3-3):
-
-    1. Overlap consistency: chunks from overlapping slices that agree (normalized
-       text equal / containment) confirm each other; disagreements penalize both.
-    2. Digit sanity: lookalike characters inside numeric runs ("3OO") penalize.
-
-    Returns the number of chunks whose confidence changed. Callers recompute
-    low_confidence flags afterwards.
-    """
     if not text_chunks:
         return 0
     adjusted = 0
@@ -85,7 +85,7 @@ def cross_validate(text_chunks: list[dict[str, Any]]) -> int:
     return adjusted
 
 
+# Recompute low_confidence flags after cross-validation adjustments.
 def refresh_low_confidence(text_chunks: list[dict[str, Any]], conf_threshold: float) -> None:
-    """Recompute low_confidence flags after cross-validation adjustments."""
     for c in text_chunks:
         c["low_confidence"] = c["ocr_confidence"] < conf_threshold

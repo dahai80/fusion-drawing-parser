@@ -143,6 +143,7 @@ async def parse(
     )
 
 
+# PRD §M1-1 batch mode: up to 100 files per call, per-file error tolerance.
 @router.post("/parse/batch")
 async def parse_batch(
     body: dict[str, Any],
@@ -150,7 +151,6 @@ async def parse_batch(
     tenant: TenantContext = Depends(deps.get_tenant),
     store: TaskStore = Depends(deps.get_store),
 ) -> dict[str, Any]:
-    """PRD §M1-1 batch mode: up to 100 files per call, per-file error tolerance."""
     cfg = deps.get_config(request)
     file_paths = body.get("file_paths")
     if not isinstance(file_paths, list) or not file_paths:

@@ -10,6 +10,11 @@ def normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip().lower()
 
 
+# M5-3: re-recognize a random sample of slices and compare consistency.
+
+
+#     On failure (consistency < floor), raise the effective confidence threshold
+#     across the whole file — more chunks get low_confidence flagged — and warn.
 async def self_check(
     slices: list[dict[str, Any]],
     text_chunks: list[dict[str, Any]],
@@ -18,11 +23,6 @@ async def self_check(
     qa_cfg,
     conf_threshold: float,
 ) -> dict[str, Any]:
-    """M5-3: re-recognize a random sample of slices and compare consistency.
-
-    On failure (consistency < floor), raise the effective confidence threshold
-    across the whole file — more chunks get low_confidence flagged — and warn.
-    """
     sample_size = qa_cfg.sample_size
     report = {"sampled": 0, "consistency": None, "floor": qa_cfg.consistency_floor, "passed": True}
     if sample_size <= 0 or not slices:

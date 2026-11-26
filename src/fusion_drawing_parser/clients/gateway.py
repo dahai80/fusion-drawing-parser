@@ -37,9 +37,8 @@ class GatewayOcrError(Exception):
     pass
 
 
+# VLM OCR via fusion-gateway (:11432). Never calls fusion-mlx :11434 directly.
 class GatewayOcrClient:
-    """VLM OCR via fusion-gateway (:11432). Never calls fusion-mlx :11434 directly."""
-
     def __init__(self, cfg):
         self.base_url = cfg.gateway.base_url.rstrip("/")
         self.model = cfg.ocr.model
