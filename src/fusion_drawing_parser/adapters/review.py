@@ -17,8 +17,8 @@ REVIEW_COLUMNS = [
 ]
 
 
+# PRD §M5-2: chunks below the confidence threshold, for human review worklists.
 def low_confidence_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
-    """PRD §M5-2: chunks below the confidence threshold, for human review worklists."""
     task_id = result.get("task_id", "")
     rows = []
     for chunk in result.get("text_chunks", []):

@@ -236,9 +236,8 @@ async def run_task(task_id: str, store: TaskStore, cfg, ocr: OcrClient, callback
 SUSPEND_BACKOFF_S = 30.0
 
 
+# Re-queue a suspended task after a backoff so it resumes when the gateway is back.
 def _schedule_resume(store: TaskStore, task_id: str, pool=None, delay_s: float | None = None) -> None:
-    """Re-queue a suspended task after a backoff so it resumes when the gateway is back."""
-
     async def _requeue():
         await asyncio.sleep(SUSPEND_BACKOFF_S if delay_s is None else delay_s)
         task = store.get_task(task_id)
@@ -271,13 +270,12 @@ async def _notify(callback_sender, store: TaskStore, task_id: str, result_path: 
         logger.exception("callback dispatch crashed, task=%s", task_id)
 
 
+# Consumes queued tasks with bounded concurrency; recovers active tasks on startup.
+
+
+#     Stage-level resume: render/slice artifacts are cached on disk by deterministic path,
+#     so a re-entered task skips already-rendered pages and already-cut slices.
 class WorkerPool:
-    """Consumes queued tasks with bounded concurrency; recovers active tasks on startup.
-
-    Stage-level resume: render/slice artifacts are cached on disk by deterministic path,
-    so a re-entered task skips already-rendered pages and already-cut slices.
-    """
-
     def __init__(self, store: TaskStore, cfg, ocr: OcrClient | None = None, callback_sender=None):
         self.store = store
         self.cfg = cfg

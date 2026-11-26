@@ -198,8 +198,8 @@ class TaskStore:
         ).fetchall()
         return [r["task_id"] for r in rows]
 
+    # Dispatchable tasks only (QUEUED) — SUSPENDED waits for its backoff requeue.
     def queued_task_ids(self) -> list[str]:
-        """Dispatchable tasks only (QUEUED) — SUSPENDED waits for its backoff requeue."""
         rows = self._conn.execute("SELECT task_id FROM tasks WHERE status = ?", (states.QUEUED,)).fetchall()
         return [r["task_id"] for r in rows]
 

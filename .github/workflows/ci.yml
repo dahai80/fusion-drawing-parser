@@ -52,5 +52,8 @@ jobs:
       - name: Ruff format check
         run: ruff format --check .
 
+      - name: No-docstring convention check (#8)
+        run: python scripts/check_no_docstrings.py
+
       - name: Test
         run: python -m pytest tests/ -q

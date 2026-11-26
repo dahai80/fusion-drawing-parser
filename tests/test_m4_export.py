@@ -26,9 +26,9 @@ def wait_done(client, task_id, headers, timeout_s=15.0):
     raise TimeoutError(f"task not terminal: {body.get('status')}")
 
 
+# Run a tiny task end-to-end with all-low-confidence OCR; return (client, task_id, cfg).
 @pytest.fixture()
 def done_task(tmp_path):
-    """Run a tiny task end-to-end with all-low-confidence OCR; return (client, task_id, cfg)."""
     import fitz
 
     inputs = tmp_path / "inputs"

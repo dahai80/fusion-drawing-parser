@@ -20,9 +20,8 @@ STAGE_DURATION = Histogram(
 )
 
 
+# Records a stage duration into the parser_stage_duration_seconds histogram.
 class StageTimer:
-    """Records a stage duration into the parser_stage_duration_seconds histogram."""
-
     def __init__(self, stage: str):
         self.stage = stage
         self.elapsed_ms: int = 0
@@ -40,6 +39,6 @@ def record_terminal_status(status: str) -> None:
     TASKS_TOTAL.labels(status=status).inc()
 
 
+# Best-effort current values for logs (tests); /metrics serves the registry.
 def snapshot() -> dict[str, Any]:
-    """Best-effort current values for logs (tests); /metrics serves the registry."""
     return {"tasks_total": {s: TASKS_TOTAL.labels(status=s)._value.get() for s in ("done", "failed", "cancelled")}}

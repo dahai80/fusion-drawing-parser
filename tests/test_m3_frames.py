@@ -12,8 +12,8 @@ from fusion_drawing_parser.tasks import states
 from fusion_drawing_parser.worker.ocr import OcrClient
 
 
+# Build the synthetic engineering drawing; returns the fitz Document.
 def draw_drawing(width=1600, height=1200):
-    """Build the synthetic engineering drawing; returns the fitz Document."""
     import fitz
 
     doc = fitz.open()

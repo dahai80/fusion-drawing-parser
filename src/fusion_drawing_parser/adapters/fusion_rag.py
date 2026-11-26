@@ -4,12 +4,12 @@ from typing import Any
 logger = logging.getLogger(__name__)
 
 
-def to_fusion_rag_ingest(result: dict[str, Any], kb_id: str, base_url: str = "") -> dict[str, Any]:
-    """Convert a schema-v1 result into a fusion-rag ingest payload (issue dahai80/fusion-rag#85).
+# Convert a schema-v1 result into a fusion-rag ingest payload (issue dahai80/fusion-rag#85).
 
-    Metadata fields (page_no / ocr_confidence / slice_ref) follow the issue-85 contract;
-    fusion-rag persists them as optional chunk metadata and surfaces them in /ask citations.
-    """
+
+#     Metadata fields (page_no / ocr_confidence / slice_ref) follow the issue-85 contract;
+#     fusion-rag persists them as optional chunk metadata and surfaces them in /ask citations.
+def to_fusion_rag_ingest(result: dict[str, Any], kb_id: str, base_url: str = "") -> dict[str, Any]:
     task_id = result.get("task_id", "")
     documents = []
     for chunk in result.get("text_chunks", []):

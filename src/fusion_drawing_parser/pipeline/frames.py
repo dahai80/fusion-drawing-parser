@@ -21,8 +21,8 @@ def load_gray(page_path: str | Path) -> np.ndarray:
     return img
 
 
+# Fit the bounding rect of long horizontal+vertical lines (the drawing frame).
 def _largest_rect(lines: np.ndarray, width: int, height: int) -> list[int] | None:
-    """Fit the bounding rect of long horizontal+vertical lines (the drawing frame)."""
     if lines is None or len(lines) == 0:
         return None
     flat = lines.reshape(-1, 4)  # HoughLinesP may return (N,1,4) or (N,4)
@@ -42,8 +42,8 @@ def _largest_rect(lines: np.ndarray, width: int, height: int) -> list[int] | Non
     return [int(x0), int(y0), int(x1), int(y1)]
 
 
+# Detect the drawing frame + title-bar region. Returns bboxes or None fields.
 def detect_frame(page_path: str | Path) -> dict[str, Any]:
-    """Detect the drawing frame + title-bar region. Returns bboxes or None fields."""
     img = load_gray(page_path)
     h, w = img.shape
     edges = cv2.Canny(img, 50, 150)
@@ -58,8 +58,8 @@ def detect_frame(page_path: str | Path) -> dict[str, Any]:
     return {"frame_bbox": frame, "title_bar_bbox": title_bar}
 
 
+# Find grid-dense regions (material/parameter tables) via line-intersection morphology.
 def detect_table_regions(page_path: str | Path, search_bbox: list[int] | None = None) -> list[list[int]]:
-    """Find grid-dense regions (material/parameter tables) via line-intersection morphology."""
     img = load_gray(page_path)
     h, w = img.shape
     if search_bbox:
@@ -103,10 +103,10 @@ def bbox_overlaps(a: list[int], b: list[int]) -> bool:
     return not (a[2] <= b[0] or b[2] <= a[0] or a[3] <= b[1] or b[3] <= a[1])
 
 
+# Annotate slices with kind: title_bar > table > annotation (priority order).
 def classify_slices(
     slices: list[dict[str, Any]], frame_info: dict[str, Any], tables: list[list[int]]
 ) -> list[dict[str, Any]]:
-    """Annotate slices with kind: title_bar > table > annotation (priority order)."""
     title_bar = frame_info.get("title_bar_bbox")
     for sl in slices:
         kind = "annotation"
